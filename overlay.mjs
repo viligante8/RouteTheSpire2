@@ -97,7 +97,10 @@ const PATHS = {
   // If Untapped updates and these move/break, re-check these paths.
   scry:  'C:\\Users\\vilig\\AppData\\Local\\Programs\\untapped-companion\\resources\\app.asar.unpacked\\node_modules\\untapped-scry\\lib\\binding\\napi-v5\\untapped-scry.node',
   win32: 'C:\\Users\\vilig\\AppData\\Local\\Programs\\untapped-companion\\resources\\app.asar.unpacked\\node_modules\\untapped-node-native\\lib\\index.js',
-  save:  'C:\\Users\\vilig\\AppData\\Roaming\\SlayTheSpire2\\steam\\76561198025429116\\profile1\\saves\\current_run.save',
+  // The active run save. Modded runs write to modded\profile1\saves\ instead of
+  // the vanilla profile1\saves\, so we auto-detect the freshest current_run.save
+  // under this steam-account root (see resolveSaveFile). This is that root:
+  saveRoot: 'C:\\Users\\vilig\\AppData\\Roaming\\SlayTheSpire2\\steam\\76561198025429116',
   gameSettings: 'C:\\Users\\vilig\\AppData\\Roaming\\SlayTheSpire2\\steam\\76561198025429116\\settings.save',
   weights: fileURLToPath(new URL('./weights.json', import.meta.url)),
   log:   process.env.LOCALAPPDATA + '\\Temp\\sts2overlay\\clone-debug.log',
@@ -112,10 +115,34 @@ const PORT = 19999;
 const REDISCOVER_MS = 500;
 const FALLBACK_FPS = 60;
 
-// Path weights: higher = the pathfinder prefers routing through that room type.
-// NOTE: treasure is intentionally 0 — chests are guaranteed, on every route,
-// and always on the same floor, so weighting them cannot change the choice.
-const DEFAULT_WEIGHTS = { monster:1, elite:5, rest_site:3, shop:2, unknown:2, treasure:0, boss:0, ancient:0 };
+// Pathfinding configuration (weights.json). Structure:
+//   weights    — base room-type weights; higher = prefer routing through it.
+//                treasure is intentionally 0: chests are guaranteed, on every
+//                route, always the same floor — weighting them can't matter.
+//   goldAware  — FEATURE: scales the shop weight by CURRENT gold: ×0 at or
+//                below minUsefulGold, ×1 at or above fullValueGold, linear
+//                between. No income projection — the path recomputes after
+//                every room, so the weight tracks your real gold. In co-op it
+//                uses the LOWEST gold in the party (most-conservative member).
+//                Rip out: delete this block, goldAwareShopFactor(), its call
+//                site in loadGraph(), and the settings UI rows.
+//   hpAdaptive — FEATURE: when HP% drops below thresholdPct, the
+//                `defensive` weights override the base ones and the path
+//                reroutes (e.g. away from elites, toward rest sites). In co-op
+//                the trigger is the LOWEST party HP%, so one low teammate
+//                reroutes everyone. The
+//                renderer draws the path in the defensive color while active.
+//                Rip out: delete this block, selectWeightProfile(), its call
+//                site in loadGraph(), and the settings UI rows.
+const DEFAULT_CONFIG = {
+  weights: { monster:1, elite:5, rest_site:3, shop:2, unknown:2, treasure:0, boss:0, ancient:0 },
+  goldAware: { enabled:true, minUsefulGold:75, fullValueGold:250 },
+  // defensive = survival ladder (highest → lowest): rest_site ≫ shop > unknown
+  // > monster > elite. rest_site is dominant so a reachable campfire always
+  // wins; when no rest is reachable the rest of the ladder picks the safest
+  // room. Fights sink to the bottom, elite last.
+  hpAdaptive: { enabled:true, thresholdPct:40, defensive: { rest_site:99, shop:6, unknown:3, monster:1, elite:0 } },
+};
 
 // ============================================================================
 // BOOTSTRAP
@@ -174,22 +201,96 @@ function adjustBlackBars(wr, res) {
 // ============================================================================
 const ckey = c => `${c.col},${c.row}`;
 
-function loadWeights() {
-  try { return { ...DEFAULT_WEIGHTS, ...JSON.parse(fs.readFileSync(PATHS.weights, 'utf8')) }; }
-  catch (_) { return { ...DEFAULT_WEIGHTS }; }
+// Resolve the active run's save file: the most-recently-modified
+// current_run.save under any <root>\...\profile*\saves\. Handles vanilla vs.
+// modded (modded\profile1\saves\...) automatically. Cached; re-scans only when
+// the cached file disappears or the scan is stale (SAVE_RESCAN_MS).
+const SAVE_RESCAN_MS = 4000;
+let resolvedSave = null, lastScan = 0;
+function findSaveFiles(dir, depth, out) {
+  if (depth > 4) return;
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+  for (const e of entries) {
+    const full = dir + '\\' + e.name;
+    if (e.isDirectory()) findSaveFiles(full, depth + 1, out);
+    else if (e.name === 'current_run.save') out.push(full);
+  }
+}
+function resolveSaveFile() {
+  const now = Date.now();
+  if (resolvedSave && fs.existsSync(resolvedSave) && now - lastScan < SAVE_RESCAN_MS) return resolvedSave;
+  lastScan = now;
+  const candidates = [];
+  findSaveFiles(PATHS.saveRoot, 0, candidates);
+  let best = null, bestMtime = -1;
+  for (const f of candidates) {
+    try { const m = fs.statSync(f).mtimeMs; if (m > bestMtime) { bestMtime = m; best = f; } } catch (_) {}
+  }
+  if (best !== resolvedSave) log(`SAVE FILE: ${best || '(none — not in a run)'}`);
+  resolvedSave = best;
+  return resolvedSave;
 }
 
-let graphCache = null, saveMtime = 0, weightsMtime = 0;
+function loadConfig() {
+  const D = DEFAULT_CONFIG;
+  try {
+    const j = JSON.parse(fs.readFileSync(PATHS.weights, 'utf8'));
+    if (!j.weights) return { ...D, weights: { ...D.weights, ...j } }; // legacy flat format
+    return {
+      weights:    { ...D.weights,    ...j.weights },
+      goldAware:  { ...D.goldAware,  ...j.goldAware },
+      hpAdaptive: { ...D.hpAdaptive, ...j.hpAdaptive,
+                    defensive: { ...D.hpAdaptive.defensive, ...(j.hpAdaptive || {}).defensive } },
+    };
+  } catch (_) { return JSON.parse(JSON.stringify(D)); }
+}
+
+// FEATURE: HP-adaptive profiles — returns { weights, profile }.
+// hpPct is the party-MINIMUM HP% (co-op: most-conservative member; single-
+// player: the only player), so a single low teammate reroutes the whole party.
+function selectWeightProfile(cfg, hpPct) {
+  const hp = cfg.hpAdaptive;
+  if (hp.enabled && hpPct < hp.thresholdPct) {
+    return { weights: { ...cfg.weights, ...hp.defensive }, profile: 'defensive' };
+  }
+  return { weights: { ...cfg.weights }, profile: 'normal' };
+}
+
+// FEATURE: gold-aware shop weighting — multiplier 0..1 from current gold.
+function goldAwareShopFactor(cfg, gold) {
+  const G = cfg.goldAware;
+  if (!G.enabled) return 1;
+  return Math.max(0, Math.min(1, (gold - G.minUsefulGold) / Math.max(1, G.fullValueGold - G.minUsefulGold)));
+}
+
+let graphCache = null, saveMtime = 0, weightsMtime = 0, savePath = null, noRunLogged = false;
 function loadGraph() {
   try {
-    const st = fs.statSync(PATHS.save);
+    const saveFile = resolveSaveFile();
+    if (!saveFile) { // between runs / menus: no active run
+      if (!noRunLogged) { log('GRAPH: no current_run.save (not in a run)'); noRunLogged = true; }
+      graphCache = null; saveMtime = 0; savePath = null;
+      return null;
+    }
+    noRunLogged = false;
+    const st = fs.statSync(saveFile);
     let wm = 0; try { wm = fs.statSync(PATHS.weights).mtimeMs; } catch (_) {}
-    if (graphCache && st.mtimeMs === saveMtime && wm === weightsMtime) return graphCache;
-    saveMtime = st.mtimeMs; weightsMtime = wm;
+    if (graphCache && saveFile === savePath && st.mtimeMs === saveMtime && wm === weightsMtime) return graphCache;
+    saveMtime = st.mtimeMs; weightsMtime = wm; savePath = saveFile;
 
-    const weights = loadWeights();
-    const save = JSON.parse(fs.readFileSync(PATHS.save, 'utf8'));
+    const cfg = loadConfig();
+    const save = JSON.parse(fs.readFileSync(saveFile, 'utf8'));
     const map = save.acts[save.current_act_index].saved_map;
+    // MULTIPLAYER: save.players[] holds every co-op party member (each with its
+    // own net_id, current_hp/max_hp, gold). Route on the MOST-CONSERVATIVE
+    // member — lowest HP% (defensive reroute) and lowest gold (shop weight).
+    // Single-player: exactly one player, so this reduces to that player. If
+    // players is missing/empty, fall back to one empty record (safe defaults).
+    const party = (Array.isArray(save.players) && save.players.length) ? save.players : [{}];
+    const hpPctOf = p => (p.max_hp ? 100 * (p.current_hp ?? p.max_hp) / p.max_hp : 100);
+    const minHpPct = Math.min(...party.map(hpPctOf));
+    const gold = Math.min(...party.map(p => p.gold ?? 0));
 
     // nodes: "col,row" → { type, children: ["col,row", ...] }
     const pts = new Map();
@@ -197,7 +298,22 @@ function loadGraph() {
     if (map.boss) pts.set(ckey(map.boss.coord), { type: 'boss', children: [] });
     if (map.start && map.start.coord) pts.set(ckey(map.start.coord), { type: map.start.type || 'ancient', children: (map.start.children || []).map(ckey) });
 
-    // DP over the DAG: best(k) = weight(k) + max(best(children))
+    // visited_map_coords = visited coords in order; last one = current position
+    const visited = save.visited_map_coords;
+    const curKey = (Array.isArray(visited) && visited.length) ? ckey(visited[visited.length - 1])
+                 : (map.start && map.start.coord) ? ckey(map.start.coord) : null;
+
+    const { weights, profile } = selectWeightProfile(cfg, minHpPct);
+    const nodeWeight = type => {
+      let w = weights[type] ?? 1;
+      // Gold-aware scaling is a "is shopping worth it?" tweak — irrelevant when
+      // we're routing defensively for survival (a shop is valued as safe
+      // passage there, not for buying), so skip it in the defensive profile.
+      if (type === 'shop' && profile !== 'defensive') w *= goldAwareShopFactor(cfg, gold);
+      return w;
+    };
+
+    // DP over the DAG: best(k) = nodeWeight(k) + max(best(children))
     const memo = new Map();
     const best = k => {
       if (memo.has(k)) return memo.get(k);
@@ -205,14 +321,9 @@ function loadGraph() {
       if (!p) { const r = { score: 0, next: null }; memo.set(k, r); return r; }
       let bs = -1, bn = null;
       for (const c of p.children) { const r = best(c); if (r.score > bs) { bs = r.score; bn = c; } }
-      const res = { score: (bs < 0 ? 0 : bs) + (weights[p.type] ?? 1), next: bn };
+      const res = { score: (bs < 0 ? 0 : bs) + nodeWeight(p.type), next: bn };
       memo.set(k, res); return res;
     };
-
-    // visited_map_coords = visited coords in order; last one = current position
-    const visited = save.visited_map_coords;
-    const curKey = (Array.isArray(visited) && visited.length) ? ckey(visited[visited.length - 1])
-                 : (map.start && map.start.coord) ? ckey(map.start.coord) : null;
 
     const path = [];
     if (curKey && pts.has(curKey)) {
@@ -220,8 +331,8 @@ function loadGraph() {
       for (const c of (pts.get(curKey).children || [])) { const r = best(c); if (r.score > bs) { bs = r.score; k = c; } }
       while (k) { path.push(k); k = best(k).next; }
     }
-    graphCache = { pts, path: new Set(path), pathOrder: path };
-    log(`GRAPH: ${pts.size} pts, cur=${curKey}, path=${path.join(' > ')}`);
+    graphCache = { pts, path: new Set(path), pathOrder: path, profile };
+    log(`GRAPH: ${pts.size} pts, cur=${curKey}, party=${party.length}, gold(min)=${gold}, hp(min)=${minHpPct.toFixed(0)}%, profile=${profile}, path=${path.join(' > ')}`);
   } catch (e) { softErr('graph:' + (e.message || e)); graphCache = null; }
   return graphCache;
 }
@@ -544,6 +655,7 @@ function poll() {
       x: adj.x, y: adj.y, w: adj.width, h: adj.height, zoom,
       mapOpen: map.open, mapNodes: map.nodes, mapPath: map.pathLine, clipTop: map.clipTop,
       focused, width: screenW, height: screenH, pollMs: currentPollMs,
+      profile: (graphCache && graphCache.profile) || 'normal',
     };
   } catch (e) { softErr('poll:' + (e.message || e)); }
 }
