@@ -5,7 +5,35 @@ route through the act map (gold circles + line), computed from configurable
 room-type weights. Original work; the *techniques* were learned by studying how
 the Untapped.gg Companion overlay works, but no code was copied.
 
-![architecture](#architecture)
+## Project status & picking this up
+
+**Working and complete.** Memory-driven, scroll-accurate optimal-path overlay
+with a system-tray app, settings UI, FPS-synced polling, HUD clipping, focus
+gating, and two smart-routing features (gold-aware shops + low-HP defensive
+reroute). New to the project? Read
+[`docs/DEVELOPMENT_TRANSCRIPT.md`](docs/DEVELOPMENT_TRANSCRIPT.md) for how and
+why it was built, then this README for how to run, use, and maintain it.
+
+**Where to make changes:**
+- Game broke it after a patch → the `BIND` block at the top of `overlay.mjs`
+  (see [*Fixing after a game update*](#fixing-after-a-game-update) — this is 90%
+  of maintenance).
+- Add/remove a routing feature → each is one config block + one pure function +
+  one call site in `overlay.mjs`; `grep FEATURE:` to find them.
+- Change how it's drawn (colors, shapes, settings dialog) → `render.ps1`.
+
+**Testing loop:** edit → `node --check overlay.mjs` (JS) and the PowerShell
+tokenizer check for `render.ps1` (both shown throughout the transcript) → exit
+the tray app → rerun `launch.vbs` → open the in-game map. Logs are in the tray
+menu and under [*Logs*](#logs).
+
+`weights.json` is your live routing config (also editable in the settings UI)
+and is **gitignored** — it holds personal preferences, like `settings.json`.
+The committed, canonical defaults live in `weights.defaults.json` (elite 5,
+rest 3, shop 2, monster 1, unknown 2, HP threshold 40%). Tune `weights.json`
+freely; **Reset to defaults** in the settings dialog repopulates every field
+from `weights.defaults.json` (and appearance from its built-in defaults) without
+saving, so you can review before committing to it.
 
 ## How it works
 
@@ -26,9 +54,10 @@ overlay.mjs  (Node.js "engine")            current_run.save (plain JSON)
                      ▼
 render.ps1  (PowerShell tray app)
      • transparent, click-through, never-focused overlay window (GDI+)
-     • floating "PATH" settings button (right edge, only while map open)
+     • floating "PATH" settings button (shown while the game is focused + map open)
      • system tray icon: settings, enable toggle, logs, exit
      • starts/kills/restarts the engine automatically
+     • overlay only visible while the game (or our own settings dialog) is focused
 ```
 
 Key technique: a node's screen position is computed by **summing local Godot
@@ -57,10 +86,13 @@ Double-click **`launch.vbs`**. No windows appear; a gold-circle icon shows up
 in the system tray. Start it once — it survives game restarts (the engine is
 reattached automatically when the game reappears).
 
-- Open the in-game map → optimal path is drawn.
-- **PATH** button (right edge, only while map is open) or double-click the
-  tray icon → settings: enable, path color, line width, circle size, opacity,
-  room-type letters, and path weights.
+- Open the in-game map → optimal path is drawn. Overlay elements show only
+  while Slay the Spire 2 is the focused window; alt-tab away and they hide.
+- **PATH** button (right edge, shown while the game is focused and the map is
+  open) or double-click the tray icon → settings: enable, path color,
+  defensive-reroute color, line width, circle size, opacity, room-type letters,
+  room weights in two columns (**Normal** and **Low HP**/survival), gold-aware
+  shop weighting, low-HP defensive reroute, and a **Reset to defaults** button.
 - Tray right-click → Settings / Overlay enabled / Engine log / Renderer log / Exit.
 
 `launch.cmd` does the same thing, just with a brief console confirmation.
@@ -73,12 +105,61 @@ reattached automatically when the game reappears).
 | `render.ps1` | Tray app: overlay window, settings UI, engine lifecycle |
 | `launch.vbs` | Silent launcher (use this) |
 | `launch.cmd` | Same, with console feedback |
-| `weights.json` | Path weights (edited by the settings UI; hand-editable, hot-reloads) |
+| `weights.json` | Live path weights (edited by the settings UI; hand-editable, hot-reloads; **gitignored** — personal prefs) |
+| `weights.defaults.json` | Committed canonical defaults; source for the settings dialog's **Reset to defaults** button |
 | `settings.json` | Renderer settings (created at runtime; gitignored) |
 
 Weights note: `treasure` is intentionally weight 0 and hidden from the UI —
 chests are guaranteed, on every route, always on the same floor, so a treasure
 weight can never change the route choice.
+
+## Smart weighting features
+
+Both are toggleable in the settings UI and isolated in code for easy removal
+(each is one config block + one pure function + one call site in
+`loadGraph()`; grep for `FEATURE:` in `overlay.mjs`).
+
+**Gold-aware shop weight** (`goldAware` in `weights.json`) — multiplies the
+shop weight by 0..1 based on your CURRENT gold, ramping from 0 at
+`minUsefulGold` ("shop worthless below") to 1 at `fullValueGold` ("shop fully
+valued at"). Deliberately no income prediction of any kind: the path
+recomputes after every room, so the weight simply tracks your real gold.
+
+**Low-HP defensive reroute** (`hpAdaptive` in `weights.json`) — when
+`current_hp/max_hp` drops below `thresholdPct`, the `defensive` weights fully
+override the base weights and the path recomputes immediately — the "bail out"
+behavior. The defaults form a survival ladder, highest → lowest:
+
+`rest_site 99  ≫  shop 6  >  unknown 3  >  monster 1  >  elite 0`
+
+`rest_site` is deliberately dominant (99): a reachable campfire always wins, so
+you're routed to heal. When no rest is reachable, the rest of the ladder picks
+the safest room available — merchant (guaranteed safe) → `?` (usually ok) →
+plain fight → elite (avoided). While defensive, the shop weight is **not**
+scaled by `goldAware` (a shop is valued as safe passage, not for shopping, so a
+broke run still ranks it above fights). The overlay draws the path in
+`defensiveColor` (settings.json, default red `#FF5555`) while active, so a color
+flip = "the route is now playing it safe". The `defensive` weight set is
+editable in the settings dialog (the **Low HP** column next to the normal room
+weights), and hand-editable in `weights.json` (reset from `weights.defaults.json`).
+
+*Known limitation:* the DP maximizes total weight, not *nearest* rest — two
+branches each with one campfire tie on rest-score regardless of how many rows
+away it is, and the ladder breaks the tie. So it reliably steers you *toward*
+resting, but doesn't guarantee the closest campfire. Ask if you want
+distance-aware "nearest rest" biasing added.
+
+**Multiplayer (co-op).** The map, the party's position, and the optimal path
+are shared, so routing works in co-op unchanged. The two stat-driven features
+above route on the **most-conservative party member**: the defensive reroute
+triggers on the *lowest* party HP% (one low teammate reroutes everyone) and the
+gold-aware shop weight uses the *lowest* party gold. Single-player is just a
+party of one, so behavior there is identical. The engine log shows it, e.g.
+`GRAPH: 62 pts, cur=3,0, party=2, gold(min)=5, hp(min)=16%, profile=defensive`.
+
+Deliberately NOT implemented: fork/optionality bonuses (static proxy that can
+degrade suggestions; HP-adaptive rerouting covers the same need dynamically)
+and relic-aware income simulation (complexity ≫ benefit).
 
 ## Logs
 
@@ -152,7 +233,7 @@ Tune `BIND.hudBar` (heuristic: full-width visible control near y=0, height
   Spire 2"`).
 - Untapped Companion updated its layout? Re-check `PATHS.scry` / `PATHS.win32`
   still exist on disk.
-- Steam profile/save path changed? `PATHS.save`.
+- Steam account folder changed? `PATHS.saveRoot` (see "Save file location").
 
 ### Symptom: map overlay shows over the deck view / other screens
 
@@ -160,10 +241,18 @@ Covered-screen detection reads `GlobalUi.CapstoneContainer.CurrentCapstoneScreen
 and `GlobalUi.SubmenuStack.Stack._submenus._size` — field names in
 `BIND.fields`. Verify with untapped's extracted source if renamed.
 
+### Save file location
+
+The engine auto-detects the active run: it scans for the most-recently-modified
+`current_run.save` anywhere under `PATHS.saveRoot` (the steam-account folder).
+This transparently handles **modded runs**, which the game writes to
+`modded\profile1\saves\` instead of the vanilla `profile1\saves\`. The chosen
+file is logged as `SAVE FILE: ...`; `GRAPH: no current_run.save (not in a run)`
+means no run is active. If your account folder differs, update `PATHS.saveRoot`.
+
 ### Save file format change (`GRAPH:` errors / 0 pts)
 
-`loadGraph()` in `overlay.mjs` reads
-`%APPDATA%\SlayTheSpire2\steam\<steamid>\profile1\saves\current_run.save`:
+`loadGraph()` in `overlay.mjs` reads the resolved `current_run.save`:
 
 ```
 acts[current_act_index].saved_map.points[] → { coord{col,row}, children[], type }
@@ -171,11 +260,11 @@ acts[current_act_index].saved_map.boss / .start
 visited_map_coords[]  (last entry = current position)
 ```
 
-Dry-run the parser without the game:
+Dry-run the parser without the game (resolves the freshest `current_run.save`
+under the steam root, same as the engine — works for modded runs too):
 
 ```powershell
-node -e "import('./overlay.mjs')" # will exit at PID check — instead:
-node --input-type=module -e "const fs=await import('fs');const j=JSON.parse(fs.readFileSync(String.raw`C:\Users\vilig\AppData\Roaming\SlayTheSpire2\steam\76561198025429116\profile1\saves\current_run.save`,'utf8'));console.log(Object.keys(j), j.acts?.length)"
+node --input-type=module -e "import fs from 'fs';const root=String.raw'C:\Users\vilig\AppData\Roaming\SlayTheSpire2\steam\76561198025429116';function find(d,x,o){let es;try{es=fs.readdirSync(d,{withFileTypes:true})}catch{return}for(const e of es){const f=d+'\\'+e.name;if(e.isDirectory()&&x<4)find(f,x+1,o);else if(e.name==='current_run.save')o.push(f)}}const c=[];find(root,0,c);const best=c.map(f=>[fs.statSync(f).mtimeMs,f]).sort((a,b)=>b[0]-a[0])[0]?.[1];console.log('resolved:',best);const j=JSON.parse(fs.readFileSync(best,'utf8'));console.log(Object.keys(j),'acts:',j.acts?.length)"
 ```
 
 ## Debug endpoints (while engine runs)
