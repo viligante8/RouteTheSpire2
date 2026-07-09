@@ -1,7 +1,27 @@
 /**
- * STS2 Overlay Clone — exact untapped.gg clone for educational purposes
- * Architectured identically to untapped.gg's overlay engine:
- *   Scry → GodotContext → GameState readers → HTTP server → Renderer
+ * STS2 Map Path Overlay — engine process
+ * =======================================
+ *
+ * Architecture:
+ *
+ *   SlayTheSpire2.exe (Godot + .NET)
+ *        │  process-memory reads (untapped-scry native module)
+ *        ▼
+ *   overlay.mjs (this file, Node.js)          current_run.save (JSON)
+ *        │  map open? point positions (live)   │  map graph: types + edges
+ *        │  HUD bar rect, game focus           │  + weights.json → optimal path
+ *        └────────────┬───────────────────────┘
+ *                     ▼
+ *        HTTP :19999/positions  (JSON snapshot, polled by renderer)
+ *                     ▼
+ *   render.ps1 (PowerShell tray app + transparent overlay window)
+ *
+ * The renderer starts/stops this process automatically; you normally never run
+ * this file by hand. For debugging: `node overlay.mjs <gamePid>`.
+ *
+ * WHEN A GAME UPDATE BREAKS THINGS → read README.md, section
+ * "Fixing after a game update". Everything version/name-dependent is in the
+ * BIND block directly below — you should rarely need to touch anything else.
  */
 
 import { createRequire } from 'module';
@@ -10,191 +30,213 @@ import http from 'http';
 import fs from 'fs';
 const require = createRequire(import.meta.url);
 
-const SCRY  = 'C:\\Users\\vilig\\AppData\\Local\\Programs\\untapped-companion\\resources\\app.asar.unpacked\\node_modules\\untapped-scry\\lib\\binding\\napi-v5\\untapped-scry.node';
-const WIN32 = 'C:\\Users\\vilig\\AppData\\Local\\Programs\\untapped-companion\\resources\\app.asar.unpacked\\node_modules\\untapped-node-native\\lib\\index.js';
-const GODOT_VER = "4.5.1"; const DOTNET_VER = "9.0.2"; const MODULE = "sts2";
-const LOG = process.env.LOCALAPPDATA + '\\Temp\\sts2overlay\\clone-debug.log';
-fs.writeFileSync(LOG, ''); // Clear log
+// ============================================================================
+// GAME BINDINGS — the ONLY things expected to break on a game update.
+// ============================================================================
+const BIND = {
+  // Engine/runtime versions the scry module must match. If `Engines ready`
+  // never appears in the log after a game patch, these are stale.
+  // How to find new values: README.md § "Finding new engine versions".
+  godotVersion: '4.5.1',
+  dotnetVersion: '9.0.2',
+  scryModule: 'sts2',
 
-function log(...args) { const m = args.join(' '); console.log(m); fs.appendFileSync(LOG, m + '\n'); }
+  // Game window identity (win32 window class + title).
+  window: { class: 'Engine', title: 'Slay the Spire 2' },
 
-const scry = require(SCRY);
-const win32 = require(WIN32);
+  // .NET class names (namespaces) read from memory.
+  classes: {
+    game:     'MegaCrit.Sts2.Core.Nodes.NGame',      // singleton w/ `Instance`
+    runScene: 'MegaCrit.Sts2.Core.Nodes.NRun',       // scene class while in a run
+    settings: 'MegaCrit.Sts2.Core.Saves.SettingsSave',
+    // Travel nodes on the map. Known: NNormalMapPoint, NBossMapPoint,
+    // NAncientMapPoint. Regex so future "N<Whatever>MapPoint" auto-matches.
+    mapPoint: /Screens\.Map\.N\w*MapPoint$/,
+  },
 
-// ---- DotNet List<T> ----
-class DNList {
-  constructor(raw) { if(!raw){this.s=0;this.it=null;return} this.s=raw.get("_size")||0; this.it=raw.get("_items"); }
-  get l(){return this.s} at(i){return i<0||i>=this.s||!this.it?null:this.it.at(i)}
+  // .NET field names (obj.get(<field>)).
+  fields: {
+    gameInstance:        'Instance',
+    nativePtr:           'NativePtr',            // .NET object → Godot node ptr
+    rootSceneContainer:  'RootSceneContainer',
+    currentScene:        '_currentScene',
+    globalUi:            'GlobalUi',
+    mapScreen:           'MapScreen',
+    mapIsOpen:           'IsOpen',
+    // Screens that can cover the map (deck view etc.). Non-null/-empty → hide.
+    capstoneContainer:   'CapstoneContainer',
+    currentCapstone:     'CurrentCapstoneScreen',
+    submenuStack:        'SubmenuStack',
+    submenuInner:        'Stack',
+    submenuList:         '_submenus',
+    listSize:            '_size',                // .NET Stack<T>/List<T> count
+    fullscreen:          'Fullscreen',
+    aspectRatio:         'AspectRatioSetting',
+  },
+
+  // Godot node names in the map scene tree (MapScreen → TheMap → Points → …).
+  // Rediscover via the /dump endpoint if these change (README § "Tree dump").
+  nodes: { theMap: 'TheMap', points: 'Points' },
+
+  // Candidate .NET field names for a map point's grid coordinate. Probed in
+  // order; if none hit, geometry matching kicks in (works fine, this is just
+  // nicer). Log line `COORD FIELD:` tells you which mode is active.
+  coordCandidates: ['Coord','_coord','coord','MapCoord','_mapCoord','_point','Point','_mapPoint','MapPoint','_model','Model','_data','_saveData'],
+  colRowPairs: [['col','row'],['Col','Row'],['_col','_row']],
+
+  // HUD top bar heuristic (drawing is clipped below it): a visible control
+  // near y=0 spanning ≥90% screen width with a height in this range.
+  hudBar: { minHeightPx: 40, maxHeightPx: 300, minWidthFrac: 0.9, maxTopPx: 10 },
+};
+
+// ============================================================================
+// LOCAL PATHS
+// ============================================================================
+const PATHS = {
+  // Native modules borrowed from the installed Untapped.gg Companion.
+  // If Untapped updates and these move/break, re-check these paths.
+  scry:  'C:\\Users\\vilig\\AppData\\Local\\Programs\\untapped-companion\\resources\\app.asar.unpacked\\node_modules\\untapped-scry\\lib\\binding\\napi-v5\\untapped-scry.node',
+  win32: 'C:\\Users\\vilig\\AppData\\Local\\Programs\\untapped-companion\\resources\\app.asar.unpacked\\node_modules\\untapped-node-native\\lib\\index.js',
+  save:  'C:\\Users\\vilig\\AppData\\Roaming\\SlayTheSpire2\\steam\\76561198025429116\\profile1\\saves\\current_run.save',
+  gameSettings: 'C:\\Users\\vilig\\AppData\\Roaming\\SlayTheSpire2\\steam\\76561198025429116\\settings.save',
+  weights: fileURLToPath(new URL('./weights.json', import.meta.url)),
+  log:   process.env.LOCALAPPDATA + '\\Temp\\sts2overlay\\clone-debug.log',
+};
+
+const PORT = 19999;
+
+// Poll rate follows the game's own fps_limit (read from settings.save, hot-
+// reloaded). The per-tick work is kept small enough for 144 Hz by splitting:
+//   fast tick  (1000/fps_limit ms): re-read positions of CACHED path nodes only
+//   rediscovery (every REDISCOVER_MS): full point scan, coords, graph, HUD
+const REDISCOVER_MS = 500;
+const FALLBACK_FPS = 60;
+
+// Path weights: higher = the pathfinder prefers routing through that room type.
+// NOTE: treasure is intentionally 0 — chests are guaranteed, on every route,
+// and always on the same floor, so weighting them cannot change the choice.
+const DEFAULT_WEIGHTS = { monster:1, elite:5, rest_site:3, shop:2, unknown:2, treasure:0, boss:0, ancient:0 };
+
+// ============================================================================
+// BOOTSTRAP
+// ============================================================================
+fs.writeFileSync(PATHS.log, '');
+function log(...args) { const m = args.join(' '); console.log(m); fs.appendFileSync(PATHS.log, m + '\n'); }
+
+// Deduplicated error reporting (memory reads fail transiently all the time).
+let errCount = 0, lastErr = '', lastErrTime = 0;
+function softErr(msg) {
+  errCount++;
+  const now = Date.now();
+  if (errCount > 2 && (msg !== lastErr || now - lastErrTime > 10000)) log('ERR:', msg);
+  lastErr = msg; lastErrTime = now;
 }
 
-// ---- Black bar correction (untapped.gg exact copy) ----
-function getAspectRatio(setting, win) {
-  const wa=win.width/win.height;
-  switch(setting){case 1:return 4/3;case 2:return 16/10;case 3:return 16/9;case 4:return 21/9;default:return Math.max(1680/1260,Math.min(2580/1080,wa))}
-}
-function getContentRes(setting, fs, win) {
-  const ar=getAspectRatio(setting,win),r={width:win.width,height:win.height,isFullscreen:fs},wa=win.width/win.height;
-  if(wa>ar)r.height=r.width/ar;else r.width=r.height*ar;return r;
-}
-function adjBars(wr,res,hb){if(!res.isFullscreen&&!hb)return wr;const r=wr.width/wr.height,a=res.width/res.height,c={...wr};if(r<a){c.height=Math.floor(wr.width/a);c.y+=Math.floor((wr.height-c.height)/2)}else if(r>a){c.width=Math.floor(wr.height*a);c.x+=Math.floor((wr.width-c.width)/2)}return c}
+const scryLib = require(PATHS.scry);
+const win32 = require(PATHS.win32);
 
-// ---- Error suppression (untapped.gg pattern) ----
-let ec=0,le='',lt=0;
-function se(msg){ec++;const n=Date.now();if(ec>2&&(msg!==le||n-lt>10000))log('ERR:',msg);le=msg;lt=n}
+const gamePid = parseInt(process.argv[2] || '0');
+if (!gamePid) { log('usage: node overlay.mjs <gamePid>'); process.exit(1); }
+log(`PID: ${gamePid}`);
 
-// ============================================================
-// GODOT CONTEXT (untapped.gg's GodotContext class clone)
-// ============================================================
-// Bridges GodotScry (native Godot engine) + DotNetCoreScry (.NET runtime)
-// getClass → DotNetCoreClass → .get("field") → DotNetCoreObject
-// getControl(NativePtr) → GodotControl → .getPosition()/.getSize()/.isVisible()
-// getNode(NativePtr) → GodotNode → .getChildren()/.getName()/.getDotNetCoreObject()
-
-/**
- * CARD_HOLDER_CLASS: The DotNet class name used to identify card holder game objects.
- * In STS2, all clickable card objects wrap NGridCardHolder. untapped.gg filters
- * Godot node children by this class name to find individual card positions.
- */
-const CARD_HOLDER_CLASS = "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NGridCardHolder";
-
-function getPid() {
-  const arg=process.argv[2];if(arg)return parseInt(arg);
-  return parseInt(require('child_process').execSync('powershell -c "(Get-Process SlayTheSpire2 -ErrorAction SilentlyContinue | Select -First 1).Id"',{encoding:'utf8'}).trim());
-}
-
-const pid=getPid();if(!pid){log('STS2 not running');process.exit(1)}
-log(`PID: ${pid}`);
-
-const raw=scry.Scry.connect(pid);log('Scry connected');
-const godot=new scry.GodotScry(raw).getGodotEngine(GODOT_VER,DOTNET_VER);
-const dotnet=new scry.DotNetCoreScry(raw).getModule(MODULE,DOTNET_VER);
+const raw = scryLib.Scry.connect(gamePid);
+log('Scry connected');
+const godot  = new scryLib.GodotScry(raw).getGodotEngine(BIND.godotVersion, BIND.dotnetVersion);
+const dotnet = new scryLib.DotNetCoreScry(raw).getModule(BIND.scryModule, BIND.dotnetVersion);
 log('Engines ready');
 
-// ============================================================
-// CARD DETECTION (exact untapped.gg approach)
-// ============================================================
-let lastOverlayCount = -1, lastOvClass = '', lastOvIdx = -1;
-function getCardPositions(gui, sw, sh, zoom) {
-  const cards = [];
-  try {
-    const overObj = gui.get('Overlays');
-    if (!overObj) { log('CARD: Overlays null'); return cards; }
-    const overList = overObj.get('_overlays');
-    if (!overList) { log('CARD: _overlays null'); return cards; }
-    const overlays = new DNList(overList);
-    if (overlays.l !== lastOverlayCount) { log(`CARD: ${overlays.l} overlays`); lastOverlayCount = overlays.l; }
-
-    for (let i = 0; i < overlays.l; i++) {
-      const ov = overlays.at(i);
-      if (!ov) { log(`CARD: overlay[${i}] null`); continue; }
-      const cn = ov.getClassName();
-      if (cn !== lastOvClass || i !== lastOvIdx) { log(`  [${i}] = ${cn}`); lastOvClass = cn; lastOvIdx = i; }
-
-      // untapped.gg pattern: each overlay type has a _cardRow property (CardRowControl)
-      // which is a Godot node. We walk its children filtering by NGridCardHolder.
-      let cardHolders = [];
-
-      if (cn.includes('CardReward') || cn.includes('ChooseACard') || cn.includes('CardGrid') || cn.includes('CardSelection')) {
-        try {
-          const cardRow = ov.get('_cardRow');
-          if (!cardRow) { log(`  _cardRow null`); continue; }
-          const nativePtr = cardRow.get('NativePtr');
-          if (!nativePtr) { log(`  NativePtr null`); continue; }
-          const rowNode = godot.getNode(nativePtr);
-          if (!rowNode) { log(`  getNode null`); continue; }
-          const children = rowNode.getChildren();
-          log(`  Godot children: ${children.length}`);
-
-          for (const child of children) {
-            try {
-              const dobj = child.getDotNetCoreObject(dotnet);
-              if (!dobj) { log(`    child: ${child.getName()} (no DotNet)`); continue; }
-              const dcn = dobj.getClassName();
-              if (dcn === CARD_HOLDER_CLASS) {
-                // This is a card holder. Read position via control, size via _hitbox.
-                const holderPtr = dobj.get('NativePtr');
-                if (!holderPtr) continue;
-                const ctrl = godot.getControl(holderPtr);
-                if (!ctrl || !ctrl.isVisible()) continue;
-
-                const pos = ctrl.getGlobalPosition();
-                const loc = ctrl.getPosition();
-                const off = ctrl.getOffset();
-                const scl = ctrl.getScale();
-
-                let sz = [0, 0];
-                try {
-                  const hitbox = dobj.get('_hitbox');
-                  if (hitbox) {
-                    const hbPtr = hitbox.get('NativePtr');
-                    if (hbPtr) {
-                      const hbCtrl = godot.getControl(hbPtr);
-                      if (hbCtrl) sz = hbCtrl.getSize();
-                    }
-                  }
-                } catch (_) {}
-                if (sz[0] === 0 && sz[1] === 0) sz = ctrl.getSize();
-
-                let cardId = '?';
-                try {
-                  const baseCard = dobj.get('_baseCard');
-                  if (baseCard) {
-                    const id = baseCard.get('Id');
-                    if (id) cardId = id.get('Entry');
-                  }
-                } catch (_) {}
-
-                cards.push({
-                  x: pos[0], y: pos[1],
-                  width: sz[0], height: sz[1],
-                  scaleX: scl[0], scaleY: scl[1],
-                  id: cardId, label: cardId
-                });
-                log(`    CARD: ${cardId} global=(${pos[0]},${pos[1]}) local=(${loc[0]},${loc[1]}) offset=(${off[0]},${off[1]}) scale=(${scl[0]},${scl[1]}) hitbox=${sz[0]}x${sz[1]} content=${sw}x${sh} zoom=${zoom}`);
-              }
-            } catch(e){}
-          }
-        } catch(e) { log(`  cardRow error: ${e.message}`); }
-      } else if (cn.includes('Bundle')) {
-        // Bundle preview: _bundlePreviewContainer children
-        try {
-          const preview = ov.get('_bundlePreviewContainer');
-          if (!preview) continue;
-          const ptr = preview.get('NativePtr');
-          if (!ptr) continue;
-          const pNode = godot.getNode(ptr);
-          if (!pNode) continue;
-          const children = pNode.getChildren();
-          for (const child of children) {
-            try {
-              const ctrl = godot.getControl(child.getBaseAddress());
-              if (ctrl && ctrl.isVisible()) {
-                const pos = ctrl.getPosition(); const sz = ctrl.getSize();
-                cards.push({ x: pos[0]/sw, y: pos[1]/sh, width: sz[0]/sw, height: sz[1]/sh, id: 'bundle', name: 'BundleCard' });
-              }
-            } catch(_){}
-          }
-        } catch(_) {}
-      }
-    }
-  } catch(e) { log('CARD error:', e.message||e); }
-  return cards;
+// ============================================================================
+// SCREEN GEOMETRY — window rect → game content rect + zoom
+// (game renders 1080p-logical content, letterboxed into the window)
+// ============================================================================
+function getAspectRatio(setting, win) {
+  const wa = win.width / win.height;
+  switch (setting) {
+    case 1: return 4/3; case 2: return 16/10; case 3: return 16/9; case 4: return 21/9;
+    default: return Math.max(1680/1260, Math.min(2580/1080, wa));
+  }
+}
+function getContentRes(setting, isFullscreen, win) {
+  const ar = getAspectRatio(setting, win);
+  const r = { width: win.width, height: win.height, isFullscreen };
+  if (win.width / win.height > ar) r.height = r.width / ar; else r.width = r.height * ar;
+  return r;
+}
+function adjustBlackBars(wr, res) {
+  const winAr = wr.width / wr.height, contentAr = res.width / res.height, c = { ...wr };
+  if (winAr < contentAr) { c.height = Math.floor(wr.width / contentAr); c.y += Math.floor((wr.height - c.height) / 2); }
+  else if (winAr > contentAr) { c.width = Math.floor(wr.height * contentAr); c.x += Math.floor((wr.width - c.width) / 2); }
+  return c;
 }
 
-// ============================================================
-// MAP NODES (original work — untapped.gg does NOT draw on map)
-// Technique learned from studying their engine:
-//  - Map open state lives at GlobalUi.MapScreen.IsOpen (bool)
-//  - Positions must be computed by summing each Control's LOCAL
-//    offset up the parent chain until a fullscreen ancestor,
-//    because Godot's cached global transform can go stale.
-//    Local offsets are always fresh → tracks scrolling perfectly.
-// ============================================================
+// ============================================================================
+// SAVE-FILE MAP GRAPH + OPTIMAL PATH (no memory reads here)
+// ============================================================================
+const ckey = c => `${c.col},${c.row}`;
 
-// Sum EVERY local offset from node up to (exclusive) the given root node.
-// Includes scroll containers like TheMap whose offset changes as you scroll,
-// so positions stay live. No fullscreen heuristic — map has full-size
-// containers nested INSIDE the scrolled layer that would falsely stop the walk.
+function loadWeights() {
+  try { return { ...DEFAULT_WEIGHTS, ...JSON.parse(fs.readFileSync(PATHS.weights, 'utf8')) }; }
+  catch (_) { return { ...DEFAULT_WEIGHTS }; }
+}
+
+let graphCache = null, saveMtime = 0, weightsMtime = 0;
+function loadGraph() {
+  try {
+    const st = fs.statSync(PATHS.save);
+    let wm = 0; try { wm = fs.statSync(PATHS.weights).mtimeMs; } catch (_) {}
+    if (graphCache && st.mtimeMs === saveMtime && wm === weightsMtime) return graphCache;
+    saveMtime = st.mtimeMs; weightsMtime = wm;
+
+    const weights = loadWeights();
+    const save = JSON.parse(fs.readFileSync(PATHS.save, 'utf8'));
+    const map = save.acts[save.current_act_index].saved_map;
+
+    // nodes: "col,row" → { type, children: ["col,row", ...] }
+    const pts = new Map();
+    for (const p of map.points) pts.set(ckey(p.coord), { type: p.type, children: (p.children || []).map(ckey) });
+    if (map.boss) pts.set(ckey(map.boss.coord), { type: 'boss', children: [] });
+    if (map.start && map.start.coord) pts.set(ckey(map.start.coord), { type: map.start.type || 'ancient', children: (map.start.children || []).map(ckey) });
+
+    // DP over the DAG: best(k) = weight(k) + max(best(children))
+    const memo = new Map();
+    const best = k => {
+      if (memo.has(k)) return memo.get(k);
+      const p = pts.get(k);
+      if (!p) { const r = { score: 0, next: null }; memo.set(k, r); return r; }
+      let bs = -1, bn = null;
+      for (const c of p.children) { const r = best(c); if (r.score > bs) { bs = r.score; bn = c; } }
+      const res = { score: (bs < 0 ? 0 : bs) + (weights[p.type] ?? 1), next: bn };
+      memo.set(k, res); return res;
+    };
+
+    // visited_map_coords = visited coords in order; last one = current position
+    const visited = save.visited_map_coords;
+    const curKey = (Array.isArray(visited) && visited.length) ? ckey(visited[visited.length - 1])
+                 : (map.start && map.start.coord) ? ckey(map.start.coord) : null;
+
+    const path = [];
+    if (curKey && pts.has(curKey)) {
+      let bs = -1, k = null;
+      for (const c of (pts.get(curKey).children || [])) { const r = best(c); if (r.score > bs) { bs = r.score; k = c; } }
+      while (k) { path.push(k); k = best(k).next; }
+    }
+    graphCache = { pts, path: new Set(path), pathOrder: path };
+    log(`GRAPH: ${pts.size} pts, cur=${curKey}, path=${path.join(' > ')}`);
+  } catch (e) { softErr('graph:' + (e.message || e)); graphCache = null; }
+  return graphCache;
+}
+
+// ============================================================================
+// MEMORY READERS
+// ============================================================================
+
+/**
+ * Screen position by summing each Godot Control's LOCAL offset up the parent
+ * chain (stopping at rootAddr). Never use Godot's cached global transform —
+ * it goes stale. Local offsets are always current, which is exactly why the
+ * overlay tracks map scrolling perfectly (the scroll container's offset is
+ * part of the sum).
+ */
 function sumToRoot(node, rootAddr) {
   let x = 0, y = 0, cur = node;
   for (let depth = 0; cur && depth < 16; depth++) {
@@ -209,8 +251,209 @@ function sumToRoot(node, rootAddr) {
   return [x, y];
 }
 
-// One-shot tree dump for discovering map node class names.
-let mapDumped = false;
+function findChildByName(node, name) {
+  try {
+    for (const ch of node.getChildren()) {
+      try { if (ch.getName() === name) return ch; } catch (_) {}
+    }
+  } catch (_) {}
+  return null;
+}
+
+// --- map point → grid coordinate -------------------------------------------
+let coordField;            // undefined = not probed yet, null = use geometry
+function findCoord(dotnetObj) {
+  if (coordField === null) return null;
+  if (coordField === undefined) {
+    coordField = null;
+    for (const fieldName of BIND.coordCandidates) {
+      try {
+        const v = dotnetObj.get(fieldName);
+        if (!v || typeof v.get !== 'function') continue;
+        for (const [colF, rowF] of BIND.colRowPairs) {
+          try {
+            const c = v.get(colF), r = v.get(rowF);
+            if (typeof c === 'number' && typeof r === 'number') { coordField = { field: fieldName, colF, rowF }; break; }
+          } catch (_) {}
+        }
+        if (coordField) { log(`COORD FIELD: ${coordField.field}.${coordField.colF}/${coordField.rowF}`); break; }
+      } catch (_) {}
+    }
+    if (!coordField) log('COORD FIELD: none found — geometry matching');
+  }
+  if (!coordField) return null;
+  try {
+    const v = dotnetObj.get(coordField.field);
+    if (!v) return null;
+    const col = v.get(coordField.colF), row = v.get(coordField.rowF);
+    return (typeof col === 'number' && typeof row === 'number') ? { col, row } : null;
+  } catch (_) { return null; }
+}
+
+/**
+ * Geometry fallback: ALL map points stay isVisible()=true even off-screen, so
+ * the collected set is complete. Cluster by screen y → rows (bottom = row 0),
+ * sort each cluster by x ↔ save-file cols sorted ascending. Bijection per row.
+ */
+function assignCoordsByGeometry(nodes, graph) {
+  if (!graph) return;
+  const saveRows = new Map(); // row → [cols]
+  for (const [k] of graph.pts) {
+    const [col, row] = k.split(',').map(Number);
+    if (!saveRows.has(row)) saveRows.set(row, []);
+    saveRows.get(row).push(col);
+  }
+  const rowNums = [...saveRows.keys()].sort((a, b) => a - b);
+  for (const r of rowNums) saveRows.get(r).sort((a, b) => a - b);
+
+  const sorted = [...nodes].sort((a, b) => b.y - a.y); // bottom-most first
+  const clusters = [];
+  for (const n of sorted) {
+    const last = clusters[clusters.length - 1];
+    if (last && Math.abs(last[0].y - n.y) < 60) last.push(n); // row spacing ~150px
+    else clusters.push([n]);
+  }
+  if (clusters.length !== rowNums.length) { softErr(`geom: ${clusters.length} clusters vs ${rowNums.length} rows`); return; }
+  for (let i = 0; i < clusters.length; i++) {
+    const cols = saveRows.get(rowNums[i]);
+    const cluster = clusters[i].sort((a, b) => a.x - b.x);
+    if (cluster.length !== cols.length) { softErr(`geom: row ${rowNums[i]} ${cluster.length} vs ${cols.length}`); continue; }
+    for (let c = 0; c < cluster.length; c++) cluster[c].coord = `${cols[c]},${rowNums[i]}`;
+  }
+}
+
+// --- map points --------------------------------------------------------------
+// Two-phase for high poll rates:
+//   discoverMapPoints — expensive full scan (class names, coords, graph merge);
+//                       caches Godot node handles of ON-PATH points only.
+//   readMapPositions  — cheap per-tick: re-walk parent offsets of cached
+//                       handles (this is what makes scrolling track at 144 Hz).
+let pointCache = null; // { items:[{handle,width,height,coord,type}], order, rootAddr, at }
+
+function discoverMapPoints(mapScreenNode) {
+  const rootAddr = mapScreenNode.getBaseAddress();
+  const theMap = findChildByName(mapScreenNode, BIND.nodes.theMap);
+  if (!theMap) return null;
+  const points = findChildByName(theMap, BIND.nodes.points);
+  if (!points) return null;
+
+  const graph = loadGraph();
+  const all = [];
+  let kids = [];
+  try { kids = points.getChildren(); } catch (_) { return null; }
+  for (const ch of kids) {
+    if (all.length > 128) break;
+    try {
+      const d = ch.getDotNetCoreObject(dotnet);
+      const cls = d ? d.getClassName() : '';
+      if (!cls || !BIND.classes.mapPoint.test(cls)) continue;
+      const ctrl = godot.getControl(ch.getBaseAddress());
+      if (!ctrl || !ctrl.isVisible()) continue;
+      const [gx, gy] = sumToRoot(ch, rootAddr);
+      const sz = ctrl.getSize();
+      const item = { handle: ch, x: gx, y: gy, width: sz[0], height: sz[1], coord: null, type: null };
+      const coord = findCoord(d);
+      if (coord) item.coord = `${coord.col},${coord.row}`;
+      all.push(item);
+    } catch (_) {}
+  }
+  if (all.some(n => !n.coord)) assignCoordsByGeometry(all, graph);
+  if (!graph) return null;
+
+  const items = [];
+  for (const n of all) {
+    if (!n.coord) continue;
+    const p = graph.pts.get(n.coord);
+    if (p && graph.path.has(n.coord)) { n.type = p.type; items.push(n); }
+  }
+  return { items, order: graph.pathOrder, rootAddr, at: Date.now() };
+}
+
+function readMapPositions(cache) {
+  const nodes = [], byCoord = new Map();
+  for (const it of cache.items) {
+    const [gx, gy] = sumToRoot(it.handle, cache.rootAddr);
+    const node = { x: gx, y: gy, width: it.width, height: it.height, type: it.type, onPath: true, coord: it.coord };
+    nodes.push(node);
+    byCoord.set(it.coord, node);
+  }
+  const pathLine = [];
+  for (const k of cache.order) {
+    const n = byCoord.get(k);
+    if (n) pathLine.push({ x: n.x + n.width / 2, y: n.y + n.height / 2 });
+  }
+  return { nodes, pathLine };
+}
+
+// --- HUD top bar (clip rendering below it) -----------------------------------
+let hudNode = null, hudLogged = false;
+function findHudBarBottom(guiNode, screenW) {
+  const H = BIND.hudBar;
+  try {
+    if (hudNode) { // cached — just re-read the rect
+      try {
+        const ctrl = godot.getControl(hudNode.getBaseAddress());
+        if (ctrl && ctrl.isVisible()) {
+          const [, y] = sumToRoot(hudNode, 0);
+          const sz = ctrl.getSize();
+          if (sz[0] >= screenW * H.minWidthFrac) return y + sz[1];
+        }
+      } catch (_) {}
+      hudNode = null; // stale → rediscover below
+    }
+    const stack = [[guiNode, 0]];
+    while (stack.length) {
+      const [node, depth] = stack.pop();
+      if (depth > 4) continue;
+      let kids = [];
+      try { kids = node.getChildren(); } catch (_) { continue; }
+      for (const ch of kids) {
+        try {
+          const ctrl = godot.getControl(ch.getBaseAddress());
+          if (ctrl && ctrl.isVisible()) {
+            const [, gy] = sumToRoot(ch, 0);
+            const sz = ctrl.getSize();
+            if (sz[0] >= screenW * H.minWidthFrac && sz[1] >= H.minHeightPx && sz[1] <= H.maxHeightPx && Math.abs(gy) <= H.maxTopPx) {
+              if (!hudLogged) { hudLogged = true; let nm = '?'; try { nm = ch.getName(); } catch (_) {} log(`HUD BAR: ${nm} y=${gy} h=${sz[1]}`); }
+              hudNode = ch;
+              return gy + sz[1];
+            }
+          }
+        } catch (_) {}
+        stack.push([ch, depth + 1]);
+      }
+    }
+  } catch (_) {}
+  return 0; // no clip
+}
+
+// --- map visibility -----------------------------------------------------------
+/**
+ * The map counts as visible only if MapScreen.IsOpen AND nothing covers it:
+ *  - a capstone screen (deck view opened from the map, etc.)
+ *  - a submenu (settings etc.)
+ */
+function isMapCovered(gui) {
+  const F = BIND.fields;
+  try {
+    const cap = gui.get(F.capstoneContainer);
+    if (cap && cap.get(F.currentCapstone)) return true;
+  } catch (_) {}
+  try {
+    const stack = gui.get(F.submenuStack);
+    if (stack) {
+      const inner = stack.get(F.submenuInner);
+      if (inner) {
+        const list = inner.get(F.submenuList);
+        if (list && (list.get(F.listSize) || 0) > 0) return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
+// --- one-shot scene tree dump (debug/rediscovery tool, see /dump endpoint) ----
+let dumpRequested = false;
 function dumpTree(node, depth, maxDepth) {
   if (depth > maxDepth) return;
   let kids = [];
@@ -229,266 +472,113 @@ function dumpTree(node, depth, maxDepth) {
   }
 }
 
-// ---- Save-file map graph + optimal path ----
-const SAVE_FILE = 'C:\\Users\\vilig\\AppData\\Roaming\\SlayTheSpire2\\steam\\76561198025429116\\profile1\\saves\\current_run.save';
-const WEIGHTS_FILE = fileURLToPath(new URL('./weights.json', import.meta.url));
-const DEFAULT_WEIGHTS = { monster:1, elite:5, rest_site:3, shop:2, treasure:4, unknown:2, boss:0, ancient:0 };
-function loadWeights() {
-  try { return { ...DEFAULT_WEIGHTS, ...JSON.parse(fs.readFileSync(WEIGHTS_FILE,'utf8')) }; }
-  catch (_) { return { ...DEFAULT_WEIGHTS }; }
-}
-const ckey = c => `${c.col},${c.row}`;
-
-let graphCache = null, saveMtime = 0, weightsMtime = 0;
-function loadGraph() {
+function getMapState(gui, screenW) {
+  const F = BIND.fields;
+  const r = { open: false, nodes: [], pathLine: [], clipTop: 0 };
   try {
-    const st = fs.statSync(SAVE_FILE);
-    let wm = 0; try { wm = fs.statSync(WEIGHTS_FILE).mtimeMs; } catch(_) {}
-    if (graphCache && st.mtimeMs === saveMtime && wm === weightsMtime) return graphCache;
-    saveMtime = st.mtimeMs; weightsMtime = wm;
-    const weights = loadWeights();
-    const j = JSON.parse(fs.readFileSync(SAVE_FILE,'utf8'));
-    const m = j.acts[j.current_act_index].saved_map;
-    const pts = new Map();
-    for (const p of m.points) pts.set(ckey(p.coord), { type:p.type, children:(p.children||[]).map(ckey) });
-    if (m.boss) pts.set(ckey(m.boss.coord), { type:'boss', children:[] });
-    if (m.start && m.start.coord) pts.set(ckey(m.start.coord), { type:m.start.type||'ancient', children:(m.start.children||[]).map(ckey) });
-    // DP: best score from node to top (weights of nodes AFTER current)
-    const memo = new Map();
-    const best = k => {
-      if (memo.has(k)) return memo.get(k);
-      const p = pts.get(k);
-      if (!p) { const r={score:0,next:null}; memo.set(k,r); return r; }
-      let bs=-1, bn=null;
-      for (const c of p.children) { const r=best(c); if (r.score>bs){bs=r.score;bn=c;} }
-      const res = { score:(bs<0?0:bs)+(weights[p.type]??1), next:bn };
-      memo.set(k,res); return res;
-    };
-    // visited_map_coords = array of visited coords in order; last = current position
-    const v = j.visited_map_coords;
-    const curKey = (Array.isArray(v) && v.length) ? ckey(v[v.length-1])
-                 : (m.start && m.start.coord) ? ckey(m.start.coord) : null;
-    const path = [];
-    if (curKey && pts.has(curKey)) {
-      // pick best child of current position, then follow chain
-      let bs=-1, k=null;
-      for (const c of (pts.get(curKey).children||[])) { const r=best(c); if (r.score>bs){bs=r.score;k=c;} }
-      while (k) { path.push(k); k = best(k).next; }
-    }
-    graphCache = { pts, path: new Set(path), pathOrder: path, current: curKey };
-    log(`GRAPH: ${pts.size} pts, cur=${curKey}, path=${path.join(' > ')}`);
-  } catch (e) { se('graph:'+(e.message||e)); graphCache = null; }
-  return graphCache;
-}
-
-// ---- Map point coord discovery ----
-// Instance objects don't support getFieldNames() (that's Mono-class-only in this
-// scry build), so: 1) probe candidate field names, 2) geometry fallback.
-const COORD_CANDIDATES = ['Coord','_coord','coord','MapCoord','_mapCoord','_point','Point','_mapPoint','MapPoint','_model','Model','_data','_saveData'];
-const COLROW_PAIRS = [['col','row'],['Col','Row'],['_col','_row']];
-let coordField = undefined; // {field,colF,rowF} | null = use geometry
-function findCoord(d) {
-  if (coordField === null) return null;
-  if (coordField === undefined) {
-    coordField = null;
-    for (const fn of COORD_CANDIDATES) {
-      try {
-        const v = d.get(fn);
-        if (!v || typeof v.get !== 'function') continue;
-        for (const [cf, rf] of COLROW_PAIRS) {
-          try {
-            const c = v.get(cf), r = v.get(rf);
-            if (typeof c === 'number' && typeof r === 'number') { coordField = { field: fn, colF: cf, rowF: rf }; break; }
-          } catch (_) {}
-        }
-        if (coordField) { log(`COORD FIELD: ${coordField.field}.${coordField.colF}/${coordField.rowF}`); break; }
-      } catch (_) {}
-    }
-    if (!coordField) log('COORD FIELD: none found — geometry matching');
-  }
-  if (!coordField) return null;
-  try {
-    const v = d.get(coordField.field);
-    if (!v) return null;
-    const col = v.get(coordField.colF), row = v.get(coordField.rowF);
-    return (typeof col === 'number' && typeof row === 'number') ? { col, row } : null;
-  } catch (_) { return null; }
-}
-
-// Geometry fallback: all map points stay isVisible()=true even off-screen, so the
-// visible set is the COMPLETE point set. Cluster by screen y → rows (bottom = row 0),
-// sort each cluster by x → cols in ascending save order. Bijection per row.
-function assignCoordsByGeometry(nodes, g) {
-  if (!g) return;
-  // save rows: row → sorted col list
-  const saveRows = new Map();
-  for (const [k, p] of g.pts) {
-    const [col, row] = k.split(',').map(Number);
-    if (!saveRows.has(row)) saveRows.set(row, []);
-    saveRows.get(row).push(col);
-  }
-  const rowNums = [...saveRows.keys()].sort((a, b) => a - b);
-  for (const r of rowNums) saveRows.get(r).sort((a, b) => a - b);
-  // screen clusters by y (row spacing ~150px, jitter small)
-  const sorted = [...nodes].sort((a, b) => b.y - a.y); // biggest y (bottom) first
-  const clusters = [];
-  for (const n of sorted) {
-    const last = clusters[clusters.length - 1];
-    if (last && Math.abs(last[0].y - n.y) < 60) last.push(n);
-    else clusters.push([n]);
-  }
-  if (clusters.length !== rowNums.length) { se(`geom: ${clusters.length} clusters vs ${rowNums.length} rows`); return; }
-  for (let i = 0; i < clusters.length; i++) {
-    const row = rowNums[i]; // bottom cluster ↔ lowest row number
-    const cols = saveRows.get(row);
-    const cl = clusters[i].sort((a, b) => a.x - b.x);
-    if (cl.length !== cols.length) { se(`geom: row ${row} ${cl.length} vs ${cols.length}`); continue; }
-    for (let c = 0; c < cl.length; c++) cl[c].coord = `${cols[c]},${row}`;
-  }
-}
-
-// Only actual travel points: NNormalMapPoint / NBossMapPoint / NAncientMapPoint / etc.
-// Excludes NMapClearButton, NMapLegendItem, NMapMarker, NMapBg, NMapDrawings.
-const MAP_POINT_RE = /Screens\.Map\.N\w*MapPoint$/;
-
-// Known structure (from live tree dump):
-//   MapScreen → TheMap (scroll container) → Points → [map point controls]
-function findChildByName(node, name) {
-  try { for (const ch of node.getChildren()) { try { if (ch.getName() === name) return ch; } catch (_) {} } } catch (_) {}
-  return null;
-}
-
-function collectMapNodes(msNode, out) {
-  const rootAddr = msNode.getBaseAddress();
-  const theMap = findChildByName(msNode, 'TheMap');
-  if (!theMap) return null;
-  const points = findChildByName(theMap, 'Points');
-  if (!points) return null;
-  const g = loadGraph();
-  const byCoord = new Map();
-  let kids = [];
-  try { kids = points.getChildren(); } catch (_) { return null; }
-  for (const ch of kids) {
-    if (out.length > 128) break;
-    try {
-      const d = ch.getDotNetCoreObject(dotnet);
-      const cls = d ? d.getClassName() : '';
-      if (!cls || !MAP_POINT_RE.test(cls)) continue;
-      const ctrl = godot.getControl(ch.getBaseAddress());
-      if (!ctrl || !ctrl.isVisible()) continue;
-      const [gx, gy] = sumToRoot(ch, rootAddr);
-      const sz = ctrl.getSize();
-      const node = { x: gx, y: gy, width: sz[0], height: sz[1], cls: cls.split('.').pop(), type: null, onPath: false };
-      const coord = findCoord(d);
-      if (coord) node.coord = `${coord.col},${coord.row}`;
-      out.push(node);
-    } catch (_) {}
-  }
-  if (out.some(n => !n.coord)) assignCoordsByGeometry(out, g);
-  // apply graph info + build path polyline
-  for (const n of out) {
-    if (!n.coord || !g) continue;
-    const p = g.pts.get(n.coord);
-    if (p) { n.type = p.type; n.onPath = g.path.has(n.coord); }
-    byCoord.set(n.coord, n);
-  }
-  if (g && g.pathOrder.length) {
-    const line = [];
-    for (const k of g.pathOrder) { const n = byCoord.get(k); if (n) line.push({ x: n.x + n.width/2, y: n.y + n.height/2 }); }
-    return line;
-  }
-  return null;
-}
-
-function getMapState(gui, sw, sh) {
-  const r = { open: false, nodes: [], pathLine: [] };
-  try {
-    const ms = gui.get('MapScreen');
+    const ms = gui.get(F.mapScreen);
     if (!ms) return r;
-    r.open = ms.get('IsOpen') === true;
-    if (!r.open) { mapDumped = false; return r; }
-    const ptr = ms.get('NativePtr');
+    r.open = ms.get(F.mapIsOpen) === true && !isMapCovered(gui);
+    if (!r.open) { pointCache = null; return r; }
+    const ptr = ms.get(F.nativePtr);
     if (!ptr) return r;
     const msNode = godot.getNode(ptr);
     if (!msNode) return r;
-    if (!mapDumped) { mapDumped = true; log('=== MAP TREE DUMP ==='); dumpTree(msNode, 0, 6); log('=== END DUMP ==='); }
-    r.pathLine = collectMapNodes(msNode, r.nodes) || [];
-  } catch (e) { se('map:' + (e.message || e)); }
+    if (dumpRequested) { dumpRequested = false; log('=== MAP TREE DUMP ==='); dumpTree(msNode, 0, 6); log('=== END DUMP ==='); }
+    if (!pointCache || Date.now() - pointCache.at > REDISCOVER_MS) pointCache = discoverMapPoints(msNode);
+    if (pointCache) {
+      const p = readMapPositions(pointCache);
+      r.nodes = p.nodes; r.pathLine = p.pathLine;
+    }
+    try { // HUD bar lives outside MapScreen → search from GlobalUi's node
+      const guiPtr = gui.get(F.nativePtr);
+      if (guiPtr) {
+        const guiNode = godot.getNode(guiPtr);
+        if (guiNode) r.clipTop = findHudBarBottom(guiNode, screenW);
+      }
+    } catch (_) {}
+  } catch (e) { softErr('map:' + (e.message || e)); }
   return r;
 }
 
-// ---- Hover tips ----
-function getHoverTips(gui, sw, sh) {
-  const tips=[];
+// ============================================================================
+// POLL LOOP — snapshot game state into `snapshot` for the HTTP server
+// ============================================================================
+let snapshot = { x:0, y:0, w:0, h:0, zoom:1, width:0, height:0, mapOpen:false, mapNodes:[], mapPath:[], clipTop:0, focused:false };
+let gameSettings = { isFullscreen: false, aspectRatioSetting: 0 };
+let lastScene = '';
+
+function poll() {
+  const F = BIND.fields;
   try {
-    const htClass=dotnet.getClass('MegaCrit.Sts2.Core.Nodes.HoverTips.NHoverTipSet');
-    const dict=htClass.get('_activeHoverTips');
-    if(!dict)return tips; const count=dict.get('_count'); if(!count||count<=0)return tips;
-    const entries=dict.get('_entries');if(!entries)return tips;
-    for(let i=0;i<entries.length;i++){
-      const e=entries.at(i);if(!e||e.get('key')===null)continue;
-      const val=e.get('value');if(!val)continue;
-      const tp=godot.getControl(val.get('NativePtr')).getPosition();
-      const ct=val.get('_cardHoverTipContainer');
-      if(ct){const cc=godot.getControl(ct.get('NativePtr'));tips.push({x:(tp[0]+cc.getPosition()[0])/sw,y:(tp[1]+cc.getPosition()[1])/sh,width:cc.getSize()[0]/sw,height:cc.getSize()[1]/sh,type:'card'});}
-      const tt=val.get('_textHoverTipContainer');
-      if(tt){const tc=godot.getControl(tt.get('NativePtr')),tcp=tc.getPosition(),ks=tt.get('_children');if(ks){for(let j=0;j<ks.length;j++){const ch=ks.at(j);if(!ch)continue;const ctl=godot.getControl(ch.get('NativePtr')),sz=ctl.getSize();if(sz[0]===0)continue;tips.push({x:(tp[0]+tcp[0]+ctl.getPosition()[0])/sw,y:(tp[1]+tcp[1]+ctl.getPosition()[1])/sh,width:sz[0]/sw,height:sz[1]/sh,type:'text'});}}}
+    const wi = win32.getWindowInfo(BIND.window.class, BIND.window.title);
+    if (!wi || !wi.exists) { snapshot.focused = false; return; }
+    const winRect = { x: wi.rect.x, y: wi.rect.y, width: wi.rect.width, height: wi.rect.height };
+    const focused = wi.active === true;
+
+    const gameClass = dotnet.getClass(BIND.classes.game);
+    if (!gameClass) { softErr('game class null'); return; }
+    const game = gameClass.get(F.gameInstance);
+    if (!game) { softErr('game instance null'); return; }
+    const rootCtrl = godot.getControl(game.get(F.nativePtr));
+    const [screenW, screenH] = rootCtrl.getSize();
+
+    const scene = game.get(F.rootSceneContainer).get(F.currentScene);
+    const sceneName = scene.getClassName();
+    if (sceneName !== lastScene) { log(`SCENE: ${sceneName}`); lastScene = sceneName; }
+
+    try {
+      const s = dotnet.getClass(BIND.classes.settings);
+      gameSettings.isFullscreen = s.get(F.fullscreen) ?? false;
+      gameSettings.aspectRatioSetting = s.get(F.aspectRatio) ?? 0;
+    } catch (_) {}
+    const contentRes = getContentRes(gameSettings.aspectRatioSetting, gameSettings.isFullscreen, winRect);
+    const adj = adjustBlackBars(winRect, contentRes);
+    const zoom = (adj.width * contentRes.height / contentRes.width) / 1080;
+
+    let map = { open: false, nodes: [], pathLine: [], clipTop: 0 };
+    if (sceneName === BIND.classes.runScene) {
+      map = getMapState(scene.get(F.globalUi), screenW);
     }
-  } catch(_){}
-  return tips;
+    snapshot = {
+      x: adj.x, y: adj.y, w: adj.width, h: adj.height, zoom,
+      mapOpen: map.open, mapNodes: map.nodes, mapPath: map.pathLine, clipTop: map.clipTop,
+      focused, width: screenW, height: screenH, pollMs: currentPollMs,
+    };
+  } catch (e) { softErr('poll:' + (e.message || e)); }
 }
 
-// ---- State ----
-let cd={x:0,y:0,w:0,h:0,zoom:1,width:0,height:0,cards:[],tips:[],mapOpen:false,mapNodes:[]};
-let set={isFullscreen:false,aspectRatioSetting:0};
-let lastScene='';
-
-async function poll(){
+// Poll interval follows the game's fps_limit (settings.save, hot-reloaded).
+let fpsLimit = FALLBACK_FPS, fpsMtime = 0, currentPollMs = Math.round(1000 / FALLBACK_FPS);
+function refreshPollInterval() {
   try {
-    const wi=win32.getWindowInfo("Engine","Slay the Spire 2");
-    if(!wi||!wi.exists)return;
-    const wr={x:wi.rect.x,y:wi.rect.y,width:wi.rect.width,height:wi.rect.height};
-
-    const ngClass=dotnet.getClass('MegaCrit.Sts2.Core.Nodes.NGame');
-    if(!ngClass){se('NGame class null');return}
-    const ng=ngClass.get('Instance');
-    if(!ng){se('NGame null');return}
-    const ngPtr=ng.get('NativePtr');
-    const ngCtrl=godot.getControl(ngPtr);
-    const sw=ngCtrl.getSize()[0],sh=ngCtrl.getSize()[1];
-    const scene=ng.get('RootSceneContainer').get('_currentScene');
-    const sn=scene.getClassName();
-    if(sn!==lastScene){log(`SCENE: ${sn}`);lastScene=sn}
-
-    try{const s=dotnet.getClass('MegaCrit.Sts2.Core.Saves.SettingsSave');set.isFullscreen=s.get('Fullscreen')??false;set.aspectRatioSetting=s.get('AspectRatioSetting')??0}catch(_){}
-    const cr=getContentRes(set.aspectRatioSetting,set.isFullscreen,wr);
-    const adj=adjBars(wr,cr,true);
-    const zoom=(adj.width*cr.height/cr.width)/1080;
-
-    let cards=[],tips=[],map={open:false,nodes:[],pathLine:[]};
-    if(sn==='MegaCrit.Sts2.Core.Nodes.NRun'){
-      const gui=scene.get('GlobalUi');
-      map=getMapState(gui,sw,sh);
-      if(!map.open){ // map covers screen; skip card/tip reads while open
-        cards=getCardPositions(gui,sw,sh);
-        tips=getHoverTips(gui,sw,sh);
-      }
+    const st = fs.statSync(PATHS.gameSettings);
+    if (st.mtimeMs !== fpsMtime) {
+      fpsMtime = st.mtimeMs;
+      const s = JSON.parse(fs.readFileSync(PATHS.gameSettings, 'utf8'));
+      fpsLimit = Math.min(240, Math.max(30, s.fps_limit || FALLBACK_FPS));
+      currentPollMs = Math.max(4, Math.round(1000 / fpsLimit));
+      log(`FPS LIMIT: ${fpsLimit} → poll every ${currentPollMs}ms`);
     }
-    cd={x:adj.x,y:adj.y,w:adj.width,h:adj.height,zoom,cards,tips,mapOpen:map.open,mapNodes:map.nodes,mapPath:map.pathLine,width:sw,height:sh};
-  } catch(e){se('poll:'+(e.message||e))}
+  } catch (_) {}
+  return currentPollMs;
 }
 
-// ---- HTTP server ----
-const server=http.createServer((req,res)=>{
-  const cors={'Content-Type':'application/json','Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET,OPTIONS','Access-Control-Allow-Headers':'*'};
-  if(req.method==='OPTIONS'){res.writeHead(204,cors);res.end();return}
-  if(req.url==='/positions'){
-    res.writeHead(200,cors);
-    res.end(JSON.stringify(cd));
-  } else {res.writeHead(404,cors);res.end('{}')}
+// ============================================================================
+// HTTP SERVER
+//   GET /positions — full state snapshot (renderer polls this)
+//   GET /dump     — log the map scene tree on next map poll (debug tool)
+// ============================================================================
+const server = http.createServer((req, res) => {
+  const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,OPTIONS', 'Access-Control-Allow-Headers': '*' };
+  if (req.method === 'OPTIONS') { res.writeHead(204, headers); res.end(); return; }
+  if (req.url === '/positions') { res.writeHead(200, headers); res.end(JSON.stringify(snapshot)); return; }
+  if (req.url === '/dump') { dumpRequested = true; res.writeHead(200, headers); res.end('{"ok":true,"note":"open the map; tree goes to the engine log"}'); return; }
+  res.writeHead(404, headers); res.end('{}');
 });
-const PORT=19999;
-server.listen(PORT,'127.0.0.1',()=>log(`Server :${PORT}  Log: ${LOG}`));
+server.listen(PORT, '127.0.0.1', () => log(`Server :${PORT}  Log: ${PATHS.log}`));
 
-process.on('uncaughtException',e=>log('CRASH:',e));
-setInterval(poll,66);poll();
+process.on('uncaughtException', e => log('CRASH:', e));
+function loop() { poll(); setTimeout(loop, refreshPollInterval()); }
+refreshPollInterval();
+loop();
