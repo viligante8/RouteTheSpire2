@@ -28,6 +28,7 @@ import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import http from 'http';
 import fs from 'fs';
+import { createReader } from './readers/index.mjs';
 const require = createRequire(import.meta.url);
 
 // ============================================================================
@@ -159,18 +160,13 @@ function softErr(msg) {
   lastErr = msg; lastErrTime = now;
 }
 
-const scryLib = require(PATHS.scry);
-const win32 = require(PATHS.win32);
-
 const gamePid = parseInt(process.argv[2] || '0');
 if (!gamePid) { log('usage: node overlay.mjs <gamePid>'); process.exit(1); }
 log(`PID: ${gamePid}`);
 
-const raw = scryLib.Scry.connect(gamePid);
-log('Scry connected');
-const godot  = new scryLib.GodotScry(raw).getGodotEngine(BIND.godotVersion, BIND.dotnetVersion);
-const dotnet = new scryLib.DotNetCoreScry(raw).getModule(BIND.scryModule, BIND.dotnetVersion);
-log('Engines ready');
+// Reader seam: memory access goes through a swappable reader (see readers/).
+// Default 'hearthsim' = passthrough over untapped-scry (unchanged behavior).
+const { godot, dotnet, win32 } = createReader(gamePid, { BIND, PATHS, log });
 
 // ============================================================================
 // SCREEN GEOMETRY — window rect → game content rect + zoom
