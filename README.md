@@ -178,6 +178,23 @@ Everything expected to break lives in **one block**: `BIND` at the top of
 `overlay.mjs`. Work through the symptoms below; after each fix, exit the tray
 app and rerun `launch.vbs`.
 
+> **Best reference for the game's current internals:** a full **decompiled C#
+> source tree** of the installed game lives in the sibling mod project at
+> `../SlayTheSpire2Gauntlet/decompiled/` (`sts2/` = the game, one file per type
+> foldered by namespace; also `baselib/` and `uncappedspire/`). Class names,
+> field names, node names, and save-file JSON field names in `BIND`/`loadGraph`
+> can all be confirmed directly against real C# source there — no minified-JS
+> grepping. Examples: class rename → `grep -rn 'class NRun' decompiled/sts2`;
+> save format → the `SerializableRun`/`SerializableActMap`/`SerializableMapPoint`
+> classes under `decompiled/sts2/MegaCrit.Sts2.Core.Saves*`; map-point enum →
+> `decompiled/sts2/MegaCrit.Sts2.Core.Map/MapPointType.cs` (serialized
+> snake_case, so `RestSite` → `"rest_site"`, matching the weight keys). The
+> tree's own README explains how to regenerate it with `ilspycmd` after a patch.
+>
+> *Last audited against decompile of game build 23811903 (Godot 4.5.1, .NET
+> 9.0.2): every `BIND` name and save-format assumption still current — no
+> changes needed.*
+
 ### Symptom: engine log stops after `Scry connected` (no `Engines ready`)
 
 The game's Godot/.NET versions changed. Update `BIND.godotVersion` /
@@ -194,8 +211,10 @@ Select-String -Path $env:TEMP\ut-asar\dist\renderer\assets\ScryIpcHandler*.js -P
 ### Symptom: `SCENE:` never shows `...NRun`, or `game class null` errors
 
 A class was renamed. Check `BIND.classes` (`NGame`, `NRun`, `SettingsSave`).
-Untapped's extracted `ScryIpcHandler*.js` (same extraction as above) contains
-all class name strings — search for the old name to find its replacement.
+Fastest lookup: `grep -rn 'class <OldOrNewName>' ../SlayTheSpire2Gauntlet/decompiled/sts2`
+(the decompile above). Alternatively, Untapped's extracted `ScryIpcHandler*.js`
+(same extraction as above) contains all class name strings — search for the old
+name to find its replacement.
 
 ### Symptom: map opens but nothing is drawn
 
