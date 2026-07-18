@@ -1,5 +1,5 @@
 {
   "weights":    { "monster": 1, "elite": 5, "rest_site": 3, "shop": 2, "unknown": 2, "treasure": 0, "boss": 0, "ancient": 0 },
   "goldAware":  { "enabled": true, "minUsefulGold": 75, "fullValueGold": 250 },
-  "hpAdaptive": { "enabled": true, "thresholdPct": 40, "defensive": { "rest_site": 99, "shop": 6, "unknown": 3, "monster": 1, "elite": 0 } }
+  "hpAdaptive": { "enabled": true, "thresholdPct": 40, "panicPct": 15, "defensive": { "rest_site": 99, "shop": 6, "unknown": 3, "monster": 1, "elite": -100 } }
 }

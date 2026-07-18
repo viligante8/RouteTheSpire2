@@ -29,6 +29,7 @@ import { fileURLToPath } from 'url';
 import http from 'http';
 import fs from 'fs';
 import { createReader } from './readers/index.mjs';
+import { goldAwareShopFactor, selectWeightProfile, bestPath } from './routing.mjs';
 const require = createRequire(import.meta.url);
 
 // ============================================================================
@@ -127,22 +128,27 @@ const FALLBACK_FPS = 60;
 //                uses the LOWEST gold in the party (most-conservative member).
 //                Rip out: delete this block, goldAwareShopFactor(), its call
 //                site in loadGraph(), and the settings UI rows.
-//   hpAdaptive — FEATURE: when HP% drops below thresholdPct, the
-//                `defensive` weights override the base ones and the path
-//                reroutes (e.g. away from elites, toward rest sites). In co-op
-//                the trigger is the LOWEST party HP%, so one low teammate
-//                reroutes everyone. The
-//                renderer draws the path in the defensive color while active.
-//                Rip out: delete this block, selectWeightProfile(), its call
-//                site in loadGraph(), and the settings UI rows.
+//   hpAdaptive — FEATURE: HP-aware defensive gradient. As HP% falls from
+//                thresholdPct (fear starts) to panicPct (full panic), every
+//                weight lerps from its base value toward its `defensive` (panic)
+//                value; the path reroutes continuously (harder away from elites,
+//                harder toward rest) the lower you get. panic weights may be
+//                NEGATIVE (elite:-10) to actively avoid a room, not just decline
+//                to value it. In co-op the trigger is the LOWEST party HP%, so
+//                one low teammate reroutes everyone. The renderer draws the path
+//                in the defensive color whenever the gradient is active (t>0).
+//                Rip out: delete this block, routing.mjs's selectWeightProfile,
+//                its call site in loadGraph(), and the settings UI rows.
 const DEFAULT_CONFIG = {
   weights: { monster:1, elite:5, rest_site:3, shop:2, unknown:2, treasure:0, boss:0, ancient:0 },
   goldAware: { enabled:true, minUsefulGold:75, fullValueGold:250 },
-  // defensive = survival ladder (highest → lowest): rest_site ≫ shop > unknown
-  // > monster > elite. rest_site is dominant so a reachable campfire always
-  // wins; when no rest is reachable the rest of the ladder picks the safest
-  // room. Fights sink to the bottom, elite last.
-  hpAdaptive: { enabled:true, thresholdPct:40, defensive: { rest_site:99, shop:6, unknown:3, monster:1, elite:0 } },
+  // defensive = panic endpoint (reached at panicPct), highest → lowest:
+  // rest_site ≫ shop > unknown > monster ≫ elite. elite is strongly NEGATIVE and
+  // (deliberately) MORE negative than rest_site is positive, so at full panic an
+  // elite lane loses even when a campfire sits behind it — you route AROUND the
+  // elite rather than die reaching the heal. Tunable: raise elite toward 0 to
+  // allow fighting a gated elite for its campfire.
+  hpAdaptive: { enabled:true, thresholdPct:40, panicPct:15, defensive: { rest_site:99, shop:6, unknown:3, monster:1, elite:-100 } },
 };
 
 // ============================================================================
@@ -242,23 +248,8 @@ function loadConfig() {
   } catch (_) { return JSON.parse(JSON.stringify(D)); }
 }
 
-// FEATURE: HP-adaptive profiles — returns { weights, profile }.
-// hpPct is the party-MINIMUM HP% (co-op: most-conservative member; single-
-// player: the only player), so a single low teammate reroutes the whole party.
-function selectWeightProfile(cfg, hpPct) {
-  const hp = cfg.hpAdaptive;
-  if (hp.enabled && hpPct < hp.thresholdPct) {
-    return { weights: { ...cfg.weights, ...hp.defensive }, profile: 'defensive' };
-  }
-  return { weights: { ...cfg.weights }, profile: 'normal' };
-}
-
-// FEATURE: gold-aware shop weighting — multiplier 0..1 from current gold.
-function goldAwareShopFactor(cfg, gold) {
-  const G = cfg.goldAware;
-  if (!G.enabled) return 1;
-  return Math.max(0, Math.min(1, (gold - G.minUsefulGold) / Math.max(1, G.fullValueGold - G.minUsefulGold)));
-}
+// Weight model + DP live in routing.mjs (pure, unit-tested): selectWeightProfile
+// (HP-aware gradient), goldAwareShopFactor, bestPath (negative-safe max-sum).
 
 let graphCache = null, saveMtime = 0, weightsMtime = 0, savePath = null, noRunLogged = false;
 function loadGraph() {
@@ -308,25 +299,7 @@ function loadGraph() {
       if (type === 'shop' && profile !== 'defensive') w *= goldAwareShopFactor(cfg, gold);
       return w;
     };
-
-    // DP over the DAG: best(k) = nodeWeight(k) + max(best(children))
-    const memo = new Map();
-    const best = k => {
-      if (memo.has(k)) return memo.get(k);
-      const p = pts.get(k);
-      if (!p) { const r = { score: 0, next: null }; memo.set(k, r); return r; }
-      let bs = -1, bn = null;
-      for (const c of p.children) { const r = best(c); if (r.score > bs) { bs = r.score; bn = c; } }
-      const res = { score: (bs < 0 ? 0 : bs) + nodeWeight(p.type), next: bn };
-      memo.set(k, res); return res;
-    };
-
-    const path = [];
-    if (curKey && pts.has(curKey)) {
-      let bs = -1, k = null;
-      for (const c of (pts.get(curKey).children || [])) { const r = best(c); if (r.score > bs) { bs = r.score; k = c; } }
-      while (k) { path.push(k); k = best(k).next; }
-    }
+    const path = bestPath(pts, curKey, nodeWeight); // negative-safe max-sum DP
     graphCache = { pts, path: new Set(path), pathOrder: path, profile };
     log(`GRAPH: ${pts.size} pts, cur=${curKey}, party=${party.length}, gold(min)=${gold}, hp(min)=${minHpPct.toFixed(0)}%, profile=${profile}, path=${path.join(' > ')}`);
   } catch (e) { softErr('graph:' + (e.message || e)); graphCache = null; }

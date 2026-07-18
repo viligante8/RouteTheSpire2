@@ -4,7 +4,7 @@
 # - clips drawing under the game's top HUD bar (clipTop from engine)
 # - hides when STS2 unfocused (unless our settings UI is in use)
 # - floating settings button on right edge -> settings dialog (colors, weights, etc.)
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing,PresentationFramework,PresentationCore,WindowsBase,System.Xaml
 Add-Type @"
 using System;using System.Runtime.InteropServices;
 public class W32{[DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int cx,int cy,uint f);
@@ -84,6 +84,21 @@ function Hex2Color($hex,$alpha){
   try{$c=[System.Drawing.ColorTranslator]::FromHtml($hex);[System.Drawing.Color]::FromArgb($alpha,$c.R,$c.G,$c.B)}
   catch{[System.Drawing.Color]::FromArgb($alpha,255,200,40)}
 }
+# WPF helpers (settings dialog). Script-scope so event handlers can reach them
+# after Show-SettingsDialog returns.
+function BrushFromHex($hex){
+  try{$h=([string]$hex).TrimStart('#');[System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb([Convert]::ToByte($h.Substring(0,2),16),[Convert]::ToByte($h.Substring(2,2),16),[Convert]::ToByte($h.Substring(4,2),16)))}
+  catch{[System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(255,200,40))}
+}
+function HexFromBrush($b){'#{0:X2}{1:X2}{2:X2}' -f $b.Color.R,$b.Color.G,$b.Color.B}
+function PInt($t,$mn,$mx,$def){$v=0;$s=([string]$t) -replace '[^\-0-9]','';if(-not [int]::TryParse($s,[ref]$v)){$v=$def};[int][Math]::Min($mx,[Math]::Max($mn,$v))}
+# WPF "DoEvents": drain the dispatcher queue so a non-modal WPF window stays
+# responsive inside our manual DoEvents render loop.
+function Update-Wpf{
+  $frame=New-Object System.Windows.Threading.DispatcherFrame
+  $null=[System.Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background,[System.Windows.Threading.DispatcherOperationCallback]{param($f)$f.Continue=$false;return $null},$frame)
+  [System.Windows.Threading.Dispatcher]::PushFrame($frame)
+}
 $script:pp=$null;$script:pl=$null;$script:ppD=$null;$script:plD=$null
 function Rebuild-Pens{
   foreach($p in @($script:pp,$script:pl,$script:ppD,$script:plD)){if($p){$p.Dispose()}}
@@ -103,7 +118,7 @@ Load-Settings
 $script:wDefaultsAll=@{
   weights=@{monster=1;elite=5;rest_site=3;shop=2;unknown=2;treasure=0;boss=0;ancient=0}
   goldAware=@{enabled=$true;minUsefulGold=75;fullValueGold=250}
-  hpAdaptive=@{enabled=$true;thresholdPct=40;defensive=@{rest_site=99;shop=6;unknown=3;monster=1;elite=0}}
+  hpAdaptive=@{enabled=$true;thresholdPct=40;panicPct=15;defensive=@{rest_site=99;shop=6;unknown=3;monster=1;elite=-100}}
 }
 function Get-WeightDefaults{
   try{
@@ -114,7 +129,7 @@ function Get-WeightDefaults{
     return @{
       weights=$w
       goldAware=@{enabled=[bool]$j.goldAware.enabled;minUsefulGold=[int]$j.goldAware.minUsefulGold;fullValueGold=[int]$j.goldAware.fullValueGold}
-      hpAdaptive=@{enabled=[bool]$j.hpAdaptive.enabled;thresholdPct=[int]$j.hpAdaptive.thresholdPct;defensive=$dv}
+      hpAdaptive=@{enabled=[bool]$j.hpAdaptive.enabled;thresholdPct=[int]$j.hpAdaptive.thresholdPct;panicPct=[int]$j.hpAdaptive.panicPct;defensive=$dv}
     }
   }catch{ return $script:wDefaultsAll }
 }
@@ -163,165 +178,121 @@ $s=[W32]::GetWindowLong($btn.Handle,$GWL_EXSTYLE)
 $script:ui=$null
 function Show-SettingsDialog{
   wl "Show-SettingsDialog called"
-  if($script:dlg -and -not $script:dlg.IsDisposed){$script:dlg.Activate();$script:dlg.BringToFront();return}
-  $d=New-Object System.Windows.Forms.Form
-  $script:dlg=$d
+  if($script:dlg -and $script:dlg.IsVisible){$script:dlg.Activate();return}
   $script:ui=@{}
-  # TopMost so it shows over the (fullscreen) game; but drop TopMost when it
-  # loses focus so it doesn't float over the browser when you alt-tab away.
-  $d.Text="Map Path Overlay Settings";$d.TopMost=$true;$d.FormBorderStyle='FixedDialog';$d.ShowInTaskbar=$true
-  $d.Add_Activated({$this.TopMost=$true})
-  $d.Add_Deactivate({$this.TopMost=$false})
-  $d.MaximizeBox=$false;$d.MinimizeBox=$false;$d.ClientSize=New-Object System.Drawing.Size(330,640);$d.AutoScroll=$true
-  $d.BackColor=[System.Drawing.Color]::FromArgb(30,30,40);$d.ForeColor=[System.Drawing.Color]::White
-  $y=12
-  function nl($t,$ry){$l=New-Object System.Windows.Forms.Label;$l.Text=$t;$l.Left=12;$l.Top=$ry;$l.Width=140;$l}
 
-  $c=New-Object System.Windows.Forms.CheckBox;$c.Text="Overlay enabled";$c.Left=12;$c.Top=$y;$c.Width=200;$c.Checked=[bool]$script:cfg.enabled
-  $d.Controls.Add($c);$script:ui.en=$c;$y+=28
-
-  $d.Controls.Add((nl "Path color" $y))
-  $c=New-Object System.Windows.Forms.Button;$c.Left=160;$c.Top=($y-4);$c.Width=60;$c.Height=24
-  $c.BackColor=(Hex2Color $script:cfg.pathColor 255);$c.FlatStyle='Flat'
-  $c.Add_Click({
-    $cd=New-Object System.Windows.Forms.ColorDialog;$cd.Color=$script:ui.col.BackColor
-    if($cd.ShowDialog() -eq 'OK'){$script:ui.col.BackColor=$cd.Color}
-  })
-  $d.Controls.Add($c);$script:ui.col=$c;$y+=30
-
-  $d.Controls.Add((nl "Line width" $y))
-  $c=New-Object System.Windows.Forms.NumericUpDown;$c.Left=160;$c.Top=($y-4);$c.Width=60;$c.Minimum=1;$c.Maximum=10;$c.Value=[decimal][Math]::Min(10,[Math]::Max(1,[int]$script:cfg.lineWidth))
-  $d.Controls.Add($c);$script:ui.lw=$c;$y+=30
-
-  $d.Controls.Add((nl "Circle size %" $y))
-  $c=New-Object System.Windows.Forms.NumericUpDown;$c.Left=160;$c.Top=($y-4);$c.Width=60;$c.Minimum=50;$c.Maximum=200;$c.Value=[decimal][Math]::Min(200,[Math]::Max(50,[int]$script:cfg.circleScale))
-  $d.Controls.Add($c);$script:ui.cs=$c;$y+=30
-
-  $d.Controls.Add((nl "Opacity %" $y))
-  $c=New-Object System.Windows.Forms.NumericUpDown;$c.Left=160;$c.Top=($y-4);$c.Width=60;$c.Minimum=20;$c.Maximum=100;$c.Value=[decimal][Math]::Min(100,[Math]::Max(20,[int]$script:cfg.opacity))
-  $d.Controls.Add($c);$script:ui.op=$c;$y+=30
-
-  $c=New-Object System.Windows.Forms.CheckBox;$c.Text="Show room type letters";$c.Left=12;$c.Top=$y;$c.Width=220;$c.Checked=[bool]$script:cfg.showLetters
-  $d.Controls.Add($c);$script:ui.lt=$c;$y+=32
-
-  $hdr=New-Object System.Windows.Forms.Label;$hdr.Text="--- Room weights (higher = prefer) ---";$hdr.Left=12;$hdr.Top=$y;$hdr.Width=300
-  $d.Controls.Add($hdr);$y+=22
-  # Two columns: Normal profile vs Survival (low-HP defensive reroute) profile.
-  $lh=New-Object System.Windows.Forms.Label;$lh.Text="Normal";$lh.Left=150;$lh.Top=$y;$lh.Width=60;$d.Controls.Add($lh)
-  $lh=New-Object System.Windows.Forms.Label;$lh.Text="Low HP";$lh.Left=250;$lh.Top=$y;$lh.Width=70;$d.Controls.Add($lh);$y+=20
-  # treasure excluded: chests are guaranteed on every route at the same floor,
-  # so weighting them can never change the path choice
+  # ---- load current routing values (+ defaults) ----
+  # treasure/boss/ancient excluded from UI: treasure is guaranteed on every route
+  # at the same floor; boss/ancient are fixed endpoints, so none can change a choice.
   $wDefaults=@{monster=1;elite=5;rest_site=3;shop=2;treasure=0;unknown=2;boss=0;ancient=0}
   $gaDefaults=@{enabled=$true;minUsefulGold=75;fullValueGold=250}
-  $hpDefaults=@{enabled=$true;thresholdPct=40;defensive=@{rest_site=99;shop=6;unknown=3;monster=1;elite=0}}
+  $hpDefaults=@{enabled=$true;thresholdPct=40;panicPct=15;defensive=@{rest_site=99;shop=6;unknown=3;monster=1;elite=-100}}
   $script:ui.wCur=$wDefaults.Clone();$script:ui.gaCur=$gaDefaults.Clone();$script:ui.hpCur=$hpDefaults.Clone()
   try{
     $wj=Get-Content $weightsFile -Raw|ConvertFrom-Json
     $wSec=if($wj.weights){$wj.weights}else{$wj} # legacy flat format
     foreach($k in $wDefaults.Keys){if($null -ne $wSec.$k){$script:ui.wCur[$k]=[int]$wSec.$k}}
     foreach($k in @('enabled','minUsefulGold','fullValueGold')){if($null -ne $wj.goldAware.$k){$script:ui.gaCur[$k]=$wj.goldAware.$k}}
-    foreach($k in @('enabled','thresholdPct')){if($null -ne $wj.hpAdaptive.$k){$script:ui.hpCur[$k]=$wj.hpAdaptive.$k}}
-    # start from defaults so any key missing in an old weights.json still shows a value
+    foreach($k in @('enabled','thresholdPct','panicPct')){if($null -ne $wj.hpAdaptive.$k){$script:ui.hpCur[$k]=$wj.hpAdaptive.$k}}
     if($wj.hpAdaptive.defensive){$dv=$script:ui.hpCur.defensive.Clone();$wj.hpAdaptive.defensive.PSObject.Properties|ForEach-Object{$dv[$_.Name]=[int]$_.Value};$script:ui.hpCur.defensive=$dv}
   }catch{}
-  $script:ui.w=@{};$script:ui.hpW=@{}
-  foreach($k in @('monster','elite','rest_site','shop','unknown')){
-    $lb=New-Object System.Windows.Forms.Label;$lb.Text=$k;$lb.Left=12;$lb.Top=$y;$lb.Width=130;$d.Controls.Add($lb)
-    $c=New-Object System.Windows.Forms.NumericUpDown;$c.Left=150;$c.Top=($y-4);$c.Width=60;$c.Minimum=0;$c.Maximum=999;$c.Value=[decimal][Math]::Min(999,[Math]::Max(0,[int]$script:ui.wCur[$k]))
-    $d.Controls.Add($c);$script:ui.w[$k]=$c
-    $hv=if($null -ne $script:ui.hpCur.defensive[$k]){[int]$script:ui.hpCur.defensive[$k]}else{0}
-    $c=New-Object System.Windows.Forms.NumericUpDown;$c.Left=250;$c.Top=($y-4);$c.Width=60;$c.Minimum=0;$c.Maximum=999;$c.Value=[decimal][Math]::Min(999,[Math]::Max(0,$hv))
-    $d.Controls.Add($c);$script:ui.hpW[$k]=$c;$y+=27
-  }
 
-  # --- FEATURE: gold-aware shop weighting ---
-  $hdr=New-Object System.Windows.Forms.Label;$hdr.Text="--- Gold-aware shop weight ---";$hdr.Left=12;$hdr.Top=$y;$hdr.Width=280
-  $d.Controls.Add($hdr);$y+=22
-  $c=New-Object System.Windows.Forms.CheckBox;$c.Text="Scale shop weight by current gold";$c.Left=12;$c.Top=$y;$c.Width=240;$c.Checked=[bool]$script:ui.gaCur.enabled
-  $d.Controls.Add($c);$script:ui.gaEn=$c;$y+=26
-  $d.Controls.Add((nl "Shop worthless below (gold)" $y))
-  $c=New-Object System.Windows.Forms.NumericUpDown;$c.Left=200;$c.Top=($y-4);$c.Width=60;$c.Minimum=0;$c.Maximum=999;$c.Value=[decimal][int]$script:ui.gaCur.minUsefulGold
-  $d.Controls.Add($c);$script:ui.gaMin=$c;$y+=27
-  $d.Controls.Add((nl "Shop fully valued at (gold)" $y))
-  $c=New-Object System.Windows.Forms.NumericUpDown;$c.Left=200;$c.Top=($y-4);$c.Width=60;$c.Minimum=1;$c.Maximum=999;$c.Value=[decimal][int]$script:ui.gaCur.fullValueGold
-  $d.Controls.Add($c);$script:ui.gaFull=$c;$y+=29
+  # ---- build the WPF window from settings.xaml ----
+  try{
+    [xml]$xaml=Get-Content (Join-Path $dir 'settings.xaml') -Raw -Encoding UTF8
+    $win=[Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+  }catch{ wl "xaml load error: $_"; $script:dlg=$null; return }
+  $script:dlg=$win
+  $u=$script:ui
+  foreach($n in @('tgEnabled','swPath','swDef','numLineWidth','numCircle','numOpacity','tgLetters','wMonster','wElite','wRest','wShop','wUnknown','tgGold','gMin','gFull','tgHp','hpFear','hpPanic','pMonster','pElite','pRest','pShop','pUnknown','btnReset','btnSave','btnCancel','btnClose')){ $u[$n]=$win.FindName($n) }
+  $u.w=@{monster=$u.wMonster;elite=$u.wElite;rest_site=$u.wRest;shop=$u.wShop;unknown=$u.wUnknown}
+  $u.hpW=@{monster=$u.pMonster;elite=$u.pElite;rest_site=$u.pRest;shop=$u.pShop;unknown=$u.pUnknown}
 
-  # --- FEATURE: HP-adaptive profile ---
-  $hdr=New-Object System.Windows.Forms.Label;$hdr.Text="--- Low-HP defensive reroute ---";$hdr.Left=12;$hdr.Top=$y;$hdr.Width=280
-  $d.Controls.Add($hdr);$y+=22
-  $hint=New-Object System.Windows.Forms.Label;$hint.Text="Uses the 'Low HP' weight column above.";$hint.Left=12;$hint.Top=$y;$hint.Width=300;$hint.ForeColor=[System.Drawing.Color]::Silver
-  $d.Controls.Add($hint);$y+=20
-  $c=New-Object System.Windows.Forms.CheckBox;$c.Text="Reroute defensively at low HP";$c.Left=12;$c.Top=$y;$c.Width=240;$c.Checked=[bool]$script:ui.hpCur.enabled
-  $d.Controls.Add($c);$script:ui.hpEn=$c;$y+=26
-  $d.Controls.Add((nl "Trigger below HP %" $y))
-  $c=New-Object System.Windows.Forms.NumericUpDown;$c.Left=200;$c.Top=($y-4);$c.Width=60;$c.Minimum=5;$c.Maximum=95;$c.Value=[decimal][int]$script:ui.hpCur.thresholdPct
-  $d.Controls.Add($c);$script:ui.hpThr=$c;$y+=29
+  # ---- populate ----
+  $u.tgEnabled.IsChecked=[bool]$script:cfg.enabled
+  $u.swPath.Background=BrushFromHex $script:cfg.pathColor
+  $u.swDef.Background=BrushFromHex $script:cfg.defensiveColor
+  $u.numLineWidth.Text=[string][int]$script:cfg.lineWidth
+  $u.numCircle.Text=[string][int]$script:cfg.circleScale
+  $u.numOpacity.Text=[string][int]$script:cfg.opacity
+  $u.tgLetters.IsChecked=[bool]$script:cfg.showLetters
+  foreach($k in $u.w.Keys){$u.w[$k].Text=[string][int]$u.wCur[$k]}
+  $u.tgGold.IsChecked=[bool]$u.gaCur.enabled
+  $u.gMin.Text=[string][int]$u.gaCur.minUsefulGold
+  $u.gFull.Text=[string][int]$u.gaCur.fullValueGold
+  $u.tgHp.IsChecked=[bool]$u.hpCur.enabled
+  $u.hpFear.Text=[string][int]$u.hpCur.thresholdPct
+  $u.hpPanic.Text=[string][int]$u.hpCur.panicPct
+  foreach($k in $u.hpW.Keys){$hv=if($null -ne $u.hpCur.defensive[$k]){[int]$u.hpCur.defensive[$k]}else{0};$u.hpW[$k].Text=[string]$hv}
 
-  # Reset to defaults: repopulate every control from the documented defaults
-  # (appearance from $defaults, routing from weights.defaults.json). Does NOT
-  # persist — the user reviews, then Save writes / Cancel discards.
-  $c=New-Object System.Windows.Forms.Button;$c.Text="Reset to defaults";$c.Left=12;$c.Top=($y+4);$c.Width=120
-  $c.BackColor=[System.Drawing.Color]::FromArgb(60,60,80);$c.FlatStyle='Flat'
-  $c.Add_Click({
+  # ---- color pickers (WinForms ColorDialog seeded from the current swatch) ----
+  $u.swPath.Add_Click({$cd=New-Object System.Windows.Forms.ColorDialog;$b=$script:ui.swPath.Background;$cd.Color=[System.Drawing.Color]::FromArgb($b.Color.R,$b.Color.G,$b.Color.B);if($cd.ShowDialog() -eq 'OK'){$script:ui.swPath.Background=[System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb($cd.Color.R,$cd.Color.G,$cd.Color.B))}})
+  $u.swDef.Add_Click({$cd=New-Object System.Windows.Forms.ColorDialog;$b=$script:ui.swDef.Background;$cd.Color=[System.Drawing.Color]::FromArgb($b.Color.R,$b.Color.G,$b.Color.B);if($cd.ShowDialog() -eq 'OK'){$script:ui.swDef.Background=[System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb($cd.Color.R,$cd.Color.G,$cd.Color.B))}})
+
+  # ---- Reset to defaults (does not persist until Save) ----
+  $u.btnReset.Add_Click({
     try{
       $u=$script:ui
-      $clamp={param($ctl,$v)$ctl.Value=[decimal][Math]::Min($ctl.Maximum,[Math]::Max($ctl.Minimum,[int]$v))}
-      # appearance (settings.json)
-      $u.en.Checked=[bool]$defaults.enabled
-      $u.col.BackColor=(Hex2Color $defaults.pathColor 255)
-      & $clamp $u.lw $defaults.lineWidth
-      & $clamp $u.cs $defaults.circleScale
-      & $clamp $u.op $defaults.opacity
-      $u.lt.Checked=[bool]$defaults.showLetters
-      # routing (weights.defaults.json)
+      $u.tgEnabled.IsChecked=[bool]$defaults.enabled
+      $u.swPath.Background=BrushFromHex $defaults.pathColor
+      $u.swDef.Background=BrushFromHex $defaults.defensiveColor
+      $u.numLineWidth.Text=[string][int]$defaults.lineWidth
+      $u.numCircle.Text=[string][int]$defaults.circleScale
+      $u.numOpacity.Text=[string][int]$defaults.opacity
+      $u.tgLetters.IsChecked=[bool]$defaults.showLetters
       $wd=Get-WeightDefaults
-      foreach($k in @($u.w.Keys)){ if($null -ne $wd.weights[$k]){ & $clamp $u.w[$k] $wd.weights[$k] } }
+      foreach($k in $u.w.Keys){ if($null -ne $wd.weights[$k]){ $u.w[$k].Text=[string][int]$wd.weights[$k] } }
       $u.wCur=$wd.weights.Clone()               # carries boss/ancient/treasure through Save
-      foreach($k in @($u.hpW.Keys)){ if($null -ne $wd.hpAdaptive.defensive[$k]){ & $clamp $u.hpW[$k] $wd.hpAdaptive.defensive[$k] } }
-      $u.gaEn.Checked=[bool]$wd.goldAware.enabled
-      & $clamp $u.gaMin $wd.goldAware.minUsefulGold
-      & $clamp $u.gaFull $wd.goldAware.fullValueGold
-      $u.hpEn.Checked=[bool]$wd.hpAdaptive.enabled
-      & $clamp $u.hpThr $wd.hpAdaptive.thresholdPct
+      foreach($k in $u.hpW.Keys){ if($null -ne $wd.hpAdaptive.defensive[$k]){ $u.hpW[$k].Text=[string][int]$wd.hpAdaptive.defensive[$k] } }
+      $u.tgGold.IsChecked=[bool]$wd.goldAware.enabled
+      $u.gMin.Text=[string][int]$wd.goldAware.minUsefulGold
+      $u.gFull.Text=[string][int]$wd.goldAware.fullValueGold
+      $u.tgHp.IsChecked=[bool]$wd.hpAdaptive.enabled
+      $u.hpFear.Text=[string][int]$wd.hpAdaptive.thresholdPct
+      $u.hpPanic.Text=[string][int]$wd.hpAdaptive.panicPct
     }catch{wl "reset error: $_"}
   })
-  $d.Controls.Add($c)
 
-  $c=New-Object System.Windows.Forms.Button;$c.Text="Save";$c.Left=150;$c.Top=($y+4);$c.Width=80
-  $c.BackColor=[System.Drawing.Color]::FromArgb(60,60,80);$c.FlatStyle='Flat'
-  $c.Add_Click({
+  # ---- Save ----
+  $u.btnSave.Add_Click({
     try{
       $u=$script:ui
-      $script:cfg.enabled=$u.en.Checked
-      $script:cfg.pathColor='#{0:X2}{1:X2}{2:X2}' -f $u.col.BackColor.R,$u.col.BackColor.G,$u.col.BackColor.B
-      $script:cfg.lineWidth=[int]$u.lw.Value
-      $script:cfg.circleScale=[int]$u.cs.Value
-      $script:cfg.opacity=[int]$u.op.Value
-      $script:cfg.showLetters=$u.lt.Checked
+      $script:cfg.enabled=[bool]$u.tgEnabled.IsChecked
+      $script:cfg.pathColor=HexFromBrush $u.swPath.Background
+      $script:cfg.defensiveColor=HexFromBrush $u.swDef.Background
+      $script:cfg.lineWidth=PInt $u.numLineWidth.Text 1 10 3
+      $script:cfg.circleScale=PInt $u.numCircle.Text 50 200 100
+      $script:cfg.opacity=PInt $u.numOpacity.Text 20 100 100
+      $script:cfg.showLetters=[bool]$u.tgLetters.IsChecked
       Save-Settings
+      Rebuild-Pens   # apply path/defensive color + width changes live
       $w=@{}
-      foreach($k in $u.w.Keys){$w[$k]=[int]$u.w[$k].Value}
+      foreach($k in $u.w.Keys){$w[$k]=PInt $u.w[$k].Text 0 999 0}
       $w.boss=[int]$u.wCur['boss'];$w.ancient=[int]$u.wCur['ancient'];$w.treasure=[int]$u.wCur['treasure']
       $dfn=@{}
-      foreach($k in $u.hpW.Keys){$dfn[$k]=[int]$u.hpW[$k].Value}
+      foreach($k in $u.hpW.Keys){$dfn[$k]=PInt $u.hpW[$k].Text -999 999 0}
       $out=@{
         weights=$w
-        goldAware=@{enabled=$u.gaEn.Checked;minUsefulGold=[int]$u.gaMin.Value;fullValueGold=[int]$u.gaFull.Value}
-        hpAdaptive=@{enabled=$u.hpEn.Checked;thresholdPct=[int]$u.hpThr.Value;defensive=$dfn}
+        goldAware=@{enabled=[bool]$u.tgGold.IsChecked;minUsefulGold=(PInt $u.gMin.Text 0 999 75);fullValueGold=(PInt $u.gFull.Text 1 999 250)}
+        hpAdaptive=@{enabled=[bool]$u.tgHp.IsChecked;thresholdPct=(PInt $u.hpFear.Text 5 95 40);panicPct=(PInt $u.hpPanic.Text 0 90 15);defensive=$dfn}
       }
       $out|ConvertTo-Json -Depth 4|Set-Content $weightsFile
       $script:dlg.Close()
     }catch{wl "save error: $_"}
   })
-  $d.Controls.Add($c)
-  $c=New-Object System.Windows.Forms.Button;$c.Text="Cancel";$c.Left=238;$c.Top=($y+4);$c.Width=70
-  $c.BackColor=[System.Drawing.Color]::FromArgb(60,60,80);$c.FlatStyle='Flat'
-  $c.Add_Click({$script:dlg.Close()})
-  $d.Controls.Add($c)
-  $d.StartPosition='CenterScreen'
-  $d.Show()
-  $d.Activate();$d.BringToFront();[void][W32]::SetForegroundWindow($d.Handle)
-  wl "dialog shown at ($($d.Left),$($d.Top)) size ($($d.Width)x$($d.Height)) controls=$($d.Controls.Count)"
+
+  $u.btnCancel.Add_Click({$script:dlg.Close()})
+  $u.btnClose.Add_Click({$script:dlg.Close()})
+  $win.Add_KeyDown({param($s,$e) if($e.Key -eq 'Escape'){$script:dlg.Close()}})
+  $win.Add_Closed({$script:dlg=$null})
+
+  # fly-out: dock to the right edge; height auto-fits content (SizeToContent) up
+  # to the working-screen height, then the inner ScrollViewer takes over.
+  $wa=[System.Windows.SystemParameters]::WorkArea
+  $win.MaxHeight=$wa.Height;$win.Top=$wa.Top;$win.Left=$wa.Right-$win.Width
+  # non-modal so the render loop keeps running; Update-Wpf (in the loop) pumps it
+  $win.Show();$win.Activate()
+  wl "settings dialog shown"
 }
 
 # ---- system tray ----
@@ -374,13 +345,21 @@ while($script:running -and $f.Visible){
       $buf.Dispose();$scr.Dispose()
       $scr=$f.CreateGraphics();$buf=$bgc.Allocate($scr,$f.ClientRectangle);$g=$buf.Graphics
     }
-    if($x -ne $f.Left -or $y -ne $f.Top){[W32]::SetWindowPos($f.Handle,$HWND_TOPMOST,$x,$y,0,0,$SWP_NOSIZE -bor $SWP_SHOWWINDOW -bor $SWP_NOACTIVATE)}
+    if($x -ne $f.Left -or $y -ne $f.Top){
+      [W32]::SetWindowPos($f.Handle,$HWND_TOPMOST,$x,$y,0,0,$SWP_NOSIZE -bor $SWP_SHOWWINDOW -bor $SWP_NOACTIVATE)
+    }elseif(($tick % 15) -eq 0 -and -not ($script:dlg -and $script:dlg.IsVisible)){
+      # Re-assert z-order even when position is unchanged: quitting+relaunching the
+      # game spawns a new window at the same spot that would otherwise cover us, so
+      # the overlay appears to "disappear" until relaunched. (Skip while the settings
+      # fly-out is open so we don't cover it.)
+      [W32]::SetWindowPos($f.Handle,$HWND_TOPMOST,0,0,0,0,$SWP_NOMOVE -bor $SWP_NOSIZE -bor $SWP_NOACTIVATE)
+    }
 
     # Show while OUR context has focus: the game itself, or our own settings
     # dialog (opening settings pulls focus off the game, but you're still
     # looking at the game, so the overlay must stay). Any OTHER app focused
     # (browser, etc.) -> hide.
-    $ourDlgFocused=($script:dlg -and -not $script:dlg.IsDisposed -and $script:dlg.Visible -and $script:dlg.ContainsFocus)
+    $ourDlgFocused=($script:dlg -and $script:dlg.IsVisible -and $script:dlg.IsActive)
     $showNow=[bool]$script:cfg.enabled -and $j.mapOpen -and ($j.focused -or $ourDlgFocused)
     # debounce: hide only after 5 consecutive hidden frames (~330ms) to survive focus flaps
     if($showNow){$hideCount=0}else{$hideCount++}
@@ -433,6 +412,7 @@ while($script:running -and $f.Visible){
   }
   if($j -and $j.pollMs){$frameMs=[Math]::Max(4,[int]$j.pollMs)}
   [System.Windows.Forms.Application]::DoEvents()
+  if($script:dlg -and $script:dlg.IsVisible){Update-Wpf}  # keep the WPF settings window responsive
   Start-Sleep -Milliseconds $frameMs
 }
 
