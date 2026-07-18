@@ -176,6 +176,9 @@ public sealed class GameEngine : IDisposable
     }
 
     // HUD clip line = bottom edge of the TopBar control (position summed to root + its height).
+    // The TopBar container spans the whole screen, so its own height isn't the bar height; we
+    // clamp to a sane HUD range and never let a bogus value clip the whole overlay away.
+    private const double MaxHudClip = 240; // logical px; a header bar is well under this
     private double ClipTopFromTopBar(IDotNetObject gui)
     {
         var off = _bind.OffsetsForCurrentVersion();
@@ -191,7 +194,8 @@ public sealed class GameEngine : IDisposable
             y += ReadF32(cur + (ulong)posY);
             cur = ReadPtr(cur + (ulong)parent);
         }
-        return y + ReadF32(ptr + (ulong)sizeY);
+        var bottom = y + ReadF32(ptr + (ulong)sizeY);
+        return bottom > 0 && bottom <= MaxHudClip ? bottom : 0; // ignore bogus (full-screen) values
     }
 
     // Read the game's display settings (SettingsSave) for accurate content-res/zoom; auto on failure.

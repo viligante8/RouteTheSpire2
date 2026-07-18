@@ -201,7 +201,8 @@ using (var engineReader = new GameReader(bind))
     engine.TryConnect();
     var snap = engine.Poll();
     Console.WriteLine($"  mapOpen={snap.MapOpen} focused={snap.Focused} zoom={snap.Zoom:0.###} " +
-                      $"profile={snap.Profile} nodes={snap.MapNodes.Count} path={snap.MapPath.Count}");
+                      $"clipTop={snap.ClipTop:0.#} profile={snap.Profile} nodes={snap.MapNodes.Count} path={snap.MapPath.Count}");
+    Console.WriteLine($"  window x={snap.X:0} y={snap.Y:0} w={snap.W:0} h={snap.H:0} (device px={snap.Width:0}x{snap.Height:0})");
     foreach (var n in snap.MapNodes.Take(6))
         Console.WriteLine($"    {n.Coord,-6} {n.Type,-10} ({n.X,7:0.#},{n.Y,8:0.#}) {n.Width:0}x{n.Height:0}");
 }

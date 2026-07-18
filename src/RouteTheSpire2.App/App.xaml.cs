@@ -97,6 +97,11 @@ public partial class App : Application
         _hideCount = showNow ? 0 : _hideCount + 1;
         var show = showNow || _hideCount < 5; // debounce: keep visible a few frames to avoid flicker
 
+        // Heartbeat (~1s) so the log explains what the overlay is doing in the user's session.
+        if (_frame % 30 == 0)
+            Log($"FRAME show={show} mapOpen={snap.MapOpen} focused={snap.Focused} enabled={_settings.Enabled} " +
+                $"nodes={snap.MapNodes.Count} clipTop={snap.ClipTop:0} zoom={snap.Zoom:0.##} win={snap.X:0},{snap.Y:0} {snap.W:0}x{snap.H:0}");
+
         if (show)
         {
             _overlay.Render(snap, _settings);
