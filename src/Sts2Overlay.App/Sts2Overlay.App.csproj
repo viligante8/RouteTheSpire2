@@ -1,7 +1,15 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\Sts2Overlay.Core\Sts2Overlay.Core.csproj" />
+  </ItemGroup>
+
+  <!-- WPF + WinForms both bring implicit global usings that collide (Application, Color,
+       Point, Brushes…). Drop the WinForms/Drawing globals; the few files that need them
+       import System.Drawing / System.Windows.Forms explicitly. -->
+  <ItemGroup>
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -10,6 +18,20 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>Sts2Overlay</AssemblyName>
+    <RootNamespace>Sts2Overlay.App</RootNamespace>
+
+    <!-- Self-contained single-file publish: users install nothing (no .NET runtime). -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- Trimming is unsafe with WPF + ClrMD reflection. -->
+    <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
 
 </Project>

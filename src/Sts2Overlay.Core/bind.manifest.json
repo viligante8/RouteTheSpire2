@@ -1,0 +1,65 @@
+{
+  "$comment": [
+    "GAME-BINDING MANIFEST — everything that a Slay the Spire 2 patch can break lives",
+    "here, as DATA, so a post-patch fix is a JSON edit (and can be hot-shipped without a",
+    "new installer). Port of the BIND block in overlay.mjs. Verify names against the",
+    "decompiled C# source at ../SlayTheSpire2Gauntlet/decompiled/sts2 after a patch.",
+    "Last audited: game build 23811903 (Godot 4.5.1, .NET 9.0.2)."
+  ],
+  "schemaVersion": 1,
+  "godotVersion": "4.5.1",
+  "dotnetVersion": "9.0.2",
+  "scryModule": "sts2",
+  "autoDetectVersions": true,
+
+  "window": { "class": "Engine", "title": "Slay the Spire 2" },
+
+  "classes": {
+    "game": "MegaCrit.Sts2.Core.Nodes.NGame",
+    "runScene": "MegaCrit.Sts2.Core.Nodes.NRun",
+    "settings": "MegaCrit.Sts2.Core.Saves.SettingsSave",
+    "mapPointRegex": "Screens\\.Map\\.N\\w*MapPoint$"
+  },
+
+  "fields": {
+    "gameInstance": "Instance",
+    "nativePtr": "NativePtr",
+    "rootSceneContainer": "RootSceneContainer",
+    "currentScene": "_currentScene",
+    "globalUi": "GlobalUi",
+    "mapScreen": "MapScreen",
+    "mapIsOpen": "IsOpen",
+    "capstoneContainer": "CapstoneContainer",
+    "currentCapstone": "CurrentCapstoneScreen",
+    "submenuStack": "SubmenuStack",
+    "submenuInner": "Stack",
+    "submenuList": "_submenus",
+    "listSize": "_size",
+    "fullscreen": "Fullscreen",
+    "aspectRatio": "AspectRatioSetting"
+  },
+
+  "nodes": { "theMap": "TheMap", "points": "Points" },
+
+  "coordCandidates": [
+    "Coord", "_coord", "coord", "MapCoord", "_mapCoord", "_point", "Point",
+    "_mapPoint", "MapPoint", "_model", "Model", "_data", "_saveData"
+  ],
+  "colRowPairs": [ ["col", "row"], ["Col", "Row"], ["_col", "_row"] ],
+
+  "hudBar": { "minHeightPx": 40, "maxHeightPx": 300, "minWidthFrac": 0.9, "maxTopPx": 10 },
+
+  "$comment_godotOffsets": [
+    "Native Godot Control/Node struct field offsets, keyed by Godot version. These are",
+    "the ONLY game-version-sensitive numbers in the clean-room reader; derive them from",
+    "Godot's MIT C++ source for the matching version (NOT by RE'ing untapped-scry). Values",
+    "below are PLACEHOLDERS pending live calibration against harness/golden — see",
+    "GodotNativeReader and PROGRESS.md. Do not ship until the harness gate passes."
+  ],
+  "godotOffsets": {
+    "4.5.1": {
+      "control": { "positionX": null, "positionY": null, "sizeX": null, "sizeY": null, "visible": null },
+      "node": { "name": null, "parent": null, "childrenPtr": null, "childrenCount": null }
+    }
+  }
+}

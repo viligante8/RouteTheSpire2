@@ -1,0 +1,195 @@
+using Microsoft.Diagnostics.Runtime;
+
+namespace Sts2Overlay.Core.Reader;
+
+/// <summary>
+/// Holds the live ClrMD attach (DataTarget + ClrRuntime) to the game's CoreCLR and
+/// resolves managed types/objects by NAME. This is the clean-room replacement for
+/// HearthSim's DotNetCoreScry, built entirely on the MIT-licensed
+/// Microsoft.Diagnostics.Runtime. Reading by name (not address) is what keeps the
+/// reader resilient across game patches.
+/// </summary>
+public sealed class ClrConnection : IDisposable
+{
+    private DataTarget? _dataTarget;
+    private ClrRuntime? _runtime;
+
+    public bool IsAttached => _runtime is not null;
+
+    public bool Attach(int pid)
+    {
+        try
+        {
+            _dataTarget = DataTarget.AttachToProcess(pid, suspend: false);
+            var info = _dataTarget.ClrVersions.FirstOrDefault();
+            if (info is null) { Dispose(); return false; }
+            _runtime = info.CreateRuntime();
+            return _runtime is not null;
+        }
+        catch
+        {
+            Dispose();
+            return false;
+        }
+    }
+
+    /// <summary>Drop cached heap data so the next read reflects current process state.</summary>
+    public void Flush() => _runtime?.FlushCachedData();
+
+    /// <summary>Resolve a type by fully-qualified name across all loaded modules.</summary>
+    public ClrType? GetTypeByName(string name)
+    {
+        if (_runtime is null) return null;
+        foreach (var module in _runtime.EnumerateModules())
+        {
+            var t = module.GetTypeByName(name);
+            if (t is not null) return t;
+        }
+        return null;
+    }
+
+    public ClrAppDomain? Domain => _runtime?.AppDomains.FirstOrDefault();
+
+    public void Dispose()
+    {
+        _runtime?.Dispose();
+        _runtime = null;
+        _dataTarget?.Dispose();
+        _dataTarget = null;
+    }
+}
+
+/// <summary>
+/// A managed type handle (from <c>GetClass</c>). Its <see cref="GetObject"/> reads
+/// STATIC fields (e.g. <c>NGame.Instance</c>); numeric/string/bool statics likewise.
+/// </summary>
+internal sealed class ClrTypeObject(ClrConnection conn, ClrType type) : IDotNetObject
+{
+    public string ClassName => type.Name ?? "";
+
+    public IDotNetObject? GetObject(string field)
+    {
+        var sf = type.GetStaticFieldByName(field);
+        var dom = conn.Domain;
+        if (sf is null || dom is null) return null;
+        var obj = sf.ReadObject(dom);
+        return obj.IsNull ? null : new ClrInstanceObject(obj);
+    }
+
+    public double? GetNumber(string field)
+    {
+        var sf = type.GetStaticFieldByName(field);
+        var dom = conn.Domain;
+        if (sf is null || dom is null) return null;
+        return ClrRead.NumberFromStatic(sf, dom);
+    }
+
+    public string? GetString(string field)
+    {
+        var sf = type.GetStaticFieldByName(field);
+        var dom = conn.Domain;
+        return sf is null || dom is null ? null : sf.ReadString(dom);
+    }
+
+    public bool? GetBool(string field)
+    {
+        var sf = type.GetStaticFieldByName(field);
+        var dom = conn.Domain;
+        if (sf is null || dom is null) return null;
+        return sf.Read<bool>(dom);
+    }
+
+    public ulong GetPointer(string field)
+    {
+        var sf = type.GetStaticFieldByName(field);
+        var dom = conn.Domain;
+        return sf is null || dom is null ? 0 : sf.ReadObject(dom).Address;
+    }
+}
+
+/// <summary>A managed object instance; field accessors read INSTANCE fields by name.</summary>
+internal sealed class ClrInstanceObject(ClrObject obj) : IDotNetObject
+{
+    public ClrObject Object => obj;
+    public string ClassName => obj.Type?.Name ?? "";
+
+    public IDotNetObject? GetObject(string field)
+    {
+        try
+        {
+            var child = obj.ReadObjectField(field);
+            return child.IsNull ? null : new ClrInstanceObject(child);
+        }
+        catch { return null; }
+    }
+
+    public double? GetNumber(string field)
+    {
+        try { return ClrRead.NumberFromInstance(obj, field); }
+        catch { return null; }
+    }
+
+    public string? GetString(string field)
+    {
+        try { return obj.ReadStringField(field); }
+        catch { return null; }
+    }
+
+    public bool? GetBool(string field)
+    {
+        try { return obj.ReadField<bool>(field); }
+        catch { return null; }
+    }
+
+    public ulong GetPointer(string field)
+    {
+        // A Godot C# wrapper stores its native pointer as an integer (nint) field.
+        try { return obj.ReadField<ulong>(field); }
+        catch
+        {
+            try { return (ulong)obj.ReadField<long>(field); } catch { return 0; }
+        }
+    }
+}
+
+/// <summary>Numeric field coercion — reads whatever CLR primitive a field holds as a double.</summary>
+internal static class ClrRead
+{
+    public static double? NumberFromInstance(ClrObject obj, string field)
+    {
+        var f = obj.Type?.GetFieldByName(field);
+        if (f is null) return null;
+        return f.ElementType switch
+        {
+            ClrElementType.Int32 => obj.ReadField<int>(field),
+            ClrElementType.UInt32 => obj.ReadField<uint>(field),
+            ClrElementType.Int64 => obj.ReadField<long>(field),
+            ClrElementType.UInt64 => obj.ReadField<ulong>(field),
+            ClrElementType.Int16 => obj.ReadField<short>(field),
+            ClrElementType.UInt16 => obj.ReadField<ushort>(field),
+            ClrElementType.Int8 => obj.ReadField<sbyte>(field),
+            ClrElementType.UInt8 => obj.ReadField<byte>(field),
+            ClrElementType.Float => obj.ReadField<float>(field),
+            ClrElementType.Double => obj.ReadField<double>(field),
+            _ => TryEnumOrNull(obj, field),
+        };
+    }
+
+    private static double? TryEnumOrNull(ClrObject obj, string field)
+    {
+        try { return obj.ReadField<int>(field); } catch { return null; }
+    }
+
+    public static double? NumberFromStatic(ClrStaticField sf, ClrAppDomain dom)
+    {
+        return sf.ElementType switch
+        {
+            ClrElementType.Int32 => sf.Read<int>(dom),
+            ClrElementType.UInt32 => sf.Read<uint>(dom),
+            ClrElementType.Int64 => sf.Read<long>(dom),
+            ClrElementType.Float => sf.Read<float>(dom),
+            ClrElementType.Double => sf.Read<double>(dom),
+            _ => null,
+        };
+    }
+}

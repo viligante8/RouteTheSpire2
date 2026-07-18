@@ -1,0 +1,141 @@
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Sts2Overlay.Core.Reader;
+
+/// <summary>Native Godot Control struct field offsets (bytes). Null = not yet calibrated.</summary>
+public sealed class ControlOffsets
+{
+    public int? PositionX { get; set; }
+    public int? PositionY { get; set; }
+    public int? SizeX { get; set; }
+    public int? SizeY { get; set; }
+    public int? Visible { get; set; }
+}
+
+/// <summary>Native Godot Node struct field offsets (bytes). Null = not yet calibrated.</summary>
+public sealed class NodeOffsets
+{
+    public int? Name { get; set; }
+    public int? Parent { get; set; }
+    public int? ChildrenPtr { get; set; }
+    public int? ChildrenCount { get; set; }
+}
+
+/// <summary>Per-Godot-version native offset table.</summary>
+public sealed class GodotOffsets
+{
+    public ControlOffsets Control { get; set; } = new();
+    public NodeOffsets Node { get; set; } = new();
+    public bool IsCalibrated =>
+        Control is { PositionX: not null, PositionY: not null, SizeX: not null, SizeY: not null, Visible: not null }
+        && Node is { Name: not null, Parent: not null, ChildrenPtr: not null, ChildrenCount: not null };
+}
+
+public sealed class WindowBind { public string Class { get; set; } = ""; public string Title { get; set; } = ""; }
+
+public sealed class ClassesBind
+{
+    public string Game { get; set; } = "";
+    public string RunScene { get; set; } = "";
+    public string Settings { get; set; } = "";
+    public string MapPointRegex { get; set; } = "";
+}
+
+public sealed class HudBarBind
+{
+    public double MinHeightPx { get; set; } = 40;
+    public double MaxHeightPx { get; set; } = 300;
+    public double MinWidthFrac { get; set; } = 0.9;
+    public double MaxTopPx { get; set; } = 10;
+}
+
+/// <summary>
+/// The externalized game-binding manifest (bind.manifest.json), loaded at startup.
+/// This is the resilience layer: every class/field/node name, the coord candidates,
+/// the HUD heuristic, and the version-keyed native Godot offsets live in data, so a
+/// post-patch fix is a JSON edit rather than a recompile. Port of the BIND block.
+/// </summary>
+public sealed class Bind
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string GodotVersion { get; set; } = "";
+    public string DotnetVersion { get; set; } = "";
+    public string ScryModule { get; set; } = "sts2";
+    public bool AutoDetectVersions { get; set; } = true;
+
+    public WindowBind Window { get; set; } = new();
+    public ClassesBind Classes { get; set; } = new();
+    public Dictionary<string, string> Fields { get; set; } = new();
+    public Dictionary<string, string> Nodes { get; set; } = new();
+    public List<string> CoordCandidates { get; set; } = new();
+    public List<List<string>> ColRowPairs { get; set; } = new();
+    public HudBarBind HudBar { get; set; } = new();
+    public Dictionary<string, GodotOffsets> GodotOffsets { get; set; } = new();
+
+    private static readonly JsonSerializerOptions Opts = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+    };
+
+    /// <summary>Native offsets for the currently bound Godot version (may be uncalibrated).</summary>
+    public GodotOffsets? OffsetsForCurrentVersion()
+        => GodotOffsets.TryGetValue(GodotVersion, out var o) ? o : null;
+
+    /// <summary>
+    /// Load the manifest shipped next to the assembly, or from an explicit path.
+    /// Falls back to built-in defaults if the file is missing/unreadable so the app
+    /// still starts and can self-diagnose.
+    /// </summary>
+    public static Bind Load(string? path = null)
+    {
+        path ??= Path.Combine(AppContext.BaseDirectory, "bind.manifest.json");
+        try
+        {
+            var json = File.ReadAllText(path);
+            // Strip the "$comment" string-array keys System.Text.Json can't map onto typed props.
+            return JsonSerializer.Deserialize<Bind>(json, Opts) ?? BuiltInDefault();
+        }
+        catch
+        {
+            return BuiltInDefault();
+        }
+    }
+
+    /// <summary>The compiled-in fallback binding (mirror of the shipped manifest, sans offsets).</summary>
+    public static Bind BuiltInDefault() => new()
+    {
+        GodotVersion = "4.5.1",
+        DotnetVersion = "9.0.2",
+        ScryModule = "sts2",
+        Window = new WindowBind { Class = "Engine", Title = "Slay the Spire 2" },
+        Classes = new ClassesBind
+        {
+            Game = "MegaCrit.Sts2.Core.Nodes.NGame",
+            RunScene = "MegaCrit.Sts2.Core.Nodes.NRun",
+            Settings = "MegaCrit.Sts2.Core.Saves.SettingsSave",
+            MapPointRegex = @"Screens\.Map\.N\w*MapPoint$",
+        },
+        Fields = new()
+        {
+            ["gameInstance"] = "Instance", ["nativePtr"] = "NativePtr",
+            ["rootSceneContainer"] = "RootSceneContainer", ["currentScene"] = "_currentScene",
+            ["globalUi"] = "GlobalUi", ["mapScreen"] = "MapScreen", ["mapIsOpen"] = "IsOpen",
+            ["capstoneContainer"] = "CapstoneContainer", ["currentCapstone"] = "CurrentCapstoneScreen",
+            ["submenuStack"] = "SubmenuStack", ["submenuInner"] = "Stack",
+            ["submenuList"] = "_submenus", ["listSize"] = "_size",
+            ["fullscreen"] = "Fullscreen", ["aspectRatio"] = "AspectRatioSetting",
+        },
+        Nodes = new() { ["theMap"] = "TheMap", ["points"] = "Points" },
+        CoordCandidates = new()
+        {
+            "Coord", "_coord", "coord", "MapCoord", "_mapCoord", "_point", "Point",
+            "_mapPoint", "MapPoint", "_model", "Model", "_data", "_saveData",
+        },
+        ColRowPairs = new() { new() { "col", "row" }, new() { "Col", "Row" }, new() { "_col", "_row" } },
+    };
+}
