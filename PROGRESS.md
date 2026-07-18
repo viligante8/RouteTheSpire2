@@ -110,14 +110,22 @@ requires only what the discovery uses (Control position/size + Node.parent).
 split: full heap rediscovery throttled to 500 ms, cheap raw-memory position re-reads every tick
 (so no ClrMD work on the hot path).
 
+### Feature parity restored (2026-07-18)
+
+After a first in-game test surfaced regressions vs the original, the missing render.ps1/
+overlay.mjs behaviors were ported: **covered-screen hide** (CapstoneContainer/SubmenuStack →
+hide over deck/other screens), **HUD-bar clip** (NGlobalUi.TopBar rect → snapshot.ClipTop),
+**smooth scroll + responsiveness** (three cadences: state nav ~100ms, heap rediscovery ~500ms,
+raw position re-reads every tick, all on a **background poll thread** so the heap scan never
+stutters the overlay), **DPI scaling** in the renderer + accurate zoom from the game's
+SettingsSave, and the **floating PATH button** with focus-gate debounce, topmost re-assert,
+and game-restart reconnect.
+
 ### What's left before merge
 
-- **Human visual check**: run the app in-game and confirm the WPF overlay actually draws the
-  gold path/circles/letters aligned to the map, is click-through, hides on alt-tab, and the
-  colour flips on the low-HP defensive reroute. The *data* feeding the renderer is verified;
-  the pixels are not (can't be checked headless).
-- Optional polish: covered-screen detection (hide over deck/other screens — fields already in
-  the manifest), the floating "PATH" settings button, DPI/transparency tuning over fullscreen.
+- **Human visual re-test** in-game (map open): path aligns + tracks while scrolling, hides on
+  deck/other screens, doesn't spill over the header, PATH button appears, colour flips on
+  low HP. Data pipeline is verified; pixels can't be checked headless.
 - Then: bump `VERSION`, let CI cut the first release, and merge to `main`.
 
 ## Also pending (non-blocking)
