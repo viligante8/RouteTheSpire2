@@ -78,9 +78,34 @@ So `GetClass`, static + instance field reads (incl. auto-property backing fields
 object navigation, bool/pointer reads, and the native-pointer bridge are all proven on the
 real game. Map-open / covered-screen / run-state detection need **no** native offsets.
 
-## The remaining gating item — Stage 1b (native Godot offsets)
+## Stage 1b progress — native offsets partially calibrated LIVE ✅🚧
 
-The **native Godot Control/Node reads are not yet calibrated** (map-point geometry + tree walk): `bind.manifest.json → godotOffsets` holds
+The calibration method is **proven and working** (`Sts2Overlay.Diag`, game on the map): reach
+map-point wrappers via the ClrMD **managed heap** (`EnumerateManaged`, found exactly **61**
+`NNormalMapPoint` objects — matches save + golden), read each one's native `Control` pointer,
+and scan its memory anchored on the known **56×56** map-point size (from golden).
+
+Found and **written into `bind.manifest.json` → godotOffsets["4.5.1"].control**:
+- `positionX = 0x4B8 (1208)`, `positionY = 0x4BC (1212)` — the per-point local position
+  (varies per point; exactly what `sumToRoot` sums).
+- `sizeX = 0x4C0 (1216)`, `sizeY = 0x4C4 (1220)` — constant 56×56. It's a contiguous Godot
+  `Rect2 { position, size }`.
+
+Still to find (same technique; the spike code in `Sts2Overlay.Diag` is the harness):
+- **`control.visible`** — a bool (all map points stay visible even off-screen).
+- **`node.parent`** — shortlisted to a few constant heap-pointer offsets across points;
+  `+0x128` points to a full-screen (1920×1080) `Control` ancestor. Disambiguate the *immediate*
+  parent by testing each candidate offset as "parent" and confirming the chain walks up to the
+  MapScreen native node (captured in the same run).
+- **`node.name` / `node.childrenPtr` / `node.childrenCount`** — for the discovery walk /
+  `findChildByName` (or bypass the walk entirely using the heap-enumerated map points + save
+  graph, then only need parent to ascend for `sumToRoot`).
+
+Once filled, `GodotOffsets.IsCalibrated` flips true and the native reads stop throwing.
+
+### Then: gate + wire in
+
+The **native Godot Control/Node reads are not yet fully calibrated** (visible + tree walk): `bind.manifest.json → godotOffsets` holds
 `null` placeholders, so `GodotNativeReader` throws `ReaderNotCalibratedException` and the
 engine yields a save-only snapshot. To finish:
 

@@ -50,15 +50,17 @@
   "hudBar": { "minHeightPx": 40, "maxHeightPx": 300, "minWidthFrac": 0.9, "maxTopPx": 10 },
 
   "$comment_godotOffsets": [
-    "Native Godot Control/Node struct field offsets, keyed by Godot version. These are",
-    "the ONLY game-version-sensitive numbers in the clean-room reader; derive them from",
-    "Godot's MIT C++ source for the matching version (NOT by RE'ing untapped-scry). Values",
-    "below are PLACEHOLDERS pending live calibration against harness/golden — see",
-    "GodotNativeReader and PROGRESS.md. Do not ship until the harness gate passes."
+    "Native Godot Control/Node struct field offsets (bytes), keyed by Godot version — the",
+    "ONLY game-version-sensitive numbers in the clean-room reader. control.position/size for",
+    "build 23811903 (Godot 4.5.1) were CALIBRATED LIVE: map-point wrappers reached via the",
+    "managed heap, then a contiguous Rect2 { position@+0x4B8, size@+0x4C0 } located by",
+    "anchoring on the known 56x56 map-point size (constant) vs the position (varies per",
+    "point). Remaining nulls (control.visible, node.*) still pending — same method, then",
+    "gate vs harness/golden before shipping. See PROGRESS.md → Stage 1b."
   ],
   "godotOffsets": {
     "4.5.1": {
-      "control": { "positionX": null, "positionY": null, "sizeX": null, "sizeY": null, "visible": null },
+      "control": { "positionX": 1208, "positionY": 1212, "sizeX": 1216, "sizeY": 1220, "visible": null },
       "node": { "name": null, "parent": null, "childrenPtr": null, "childrenCount": null }
     }
   }

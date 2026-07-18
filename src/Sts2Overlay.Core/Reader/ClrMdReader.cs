@@ -48,6 +48,22 @@ public sealed class ClrConnection : IDisposable
         return null;
     }
 
+    /// <summary>
+    /// Enumerate live managed objects whose type name matches <paramref name="re"/>.
+    /// Used to reach map-point wrappers directly off the heap (each carries its native
+    /// pointer) without first walking the native scene tree — the entry point for
+    /// calibrating the native Godot offsets against known golden geometry.
+    /// </summary>
+    public IEnumerable<ClrObject> EnumerateByType(System.Text.RegularExpressions.Regex re)
+    {
+        if (_runtime is null) yield break;
+        foreach (var obj in _runtime.Heap.EnumerateObjects())
+        {
+            var n = obj.Type?.Name;
+            if (n is not null && re.IsMatch(n)) yield return obj;
+        }
+    }
+
     public ClrAppDomain? Domain => _runtime?.AppDomains.FirstOrDefault();
 
     public void Dispose()
