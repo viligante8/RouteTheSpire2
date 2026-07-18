@@ -46,6 +46,8 @@ public sealed class GameReader(Bind bind) : IGameReader
     /// <summary>Raw process memory (for offset calibration / diagnostics).</summary>
     public ProcessMemory Memory => _mem;
 
+    public bool TryReadMemory(ulong address, Span<byte> buffer) => _mem.ReadRaw(address, buffer);
+
     /// <summary>Live managed objects whose type name matches <paramref name="regex"/> (heap scan).</summary>
     public IEnumerable<IDotNetObject> EnumerateManaged(string regex)
         => _clr.EnumerateByType(new System.Text.RegularExpressions.Regex(regex))

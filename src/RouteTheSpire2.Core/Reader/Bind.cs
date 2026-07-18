@@ -28,9 +28,16 @@ public sealed class GodotOffsets
 {
     public ControlOffsets Control { get; set; } = new();
     public NodeOffsets Node { get; set; } = new();
+
+    /// <summary>
+    /// True when the offsets the heap-based map discovery actually uses are present:
+    /// Control position + size, and Node.parent (for the sumToRoot parent-chain walk).
+    /// visible / name / children are only needed for a native tree walk, which the
+    /// heap-enumeration discovery bypasses, so they stay optional.
+    /// </summary>
     public bool IsCalibrated =>
-        Control is { PositionX: not null, PositionY: not null, SizeX: not null, SizeY: not null, Visible: not null }
-        && Node is { Name: not null, Parent: not null, ChildrenPtr: not null, ChildrenCount: not null };
+        Control is { PositionX: not null, PositionY: not null, SizeX: not null, SizeY: not null }
+        && Node.Parent is not null;
 }
 
 public sealed class WindowBind { public string Class { get; set; } = ""; public string Title { get; set; } = ""; }

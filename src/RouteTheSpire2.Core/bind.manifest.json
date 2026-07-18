@@ -51,17 +51,18 @@
 
   "$comment_godotOffsets": [
     "Native Godot Control/Node struct field offsets (bytes), keyed by Godot version — the",
-    "ONLY game-version-sensitive numbers in the clean-room reader. control.position/size for",
-    "build 23811903 (Godot 4.5.1) were CALIBRATED LIVE: map-point wrappers reached via the",
-    "managed heap, then a contiguous Rect2 { position@+0x4B8, size@+0x4C0 } located by",
-    "anchoring on the known 56x56 map-point size (constant) vs the position (varies per",
-    "point). Remaining nulls (control.visible, node.*) still pending — same method, then",
-    "gate vs harness/golden before shipping. See PROGRESS.md → Stage 1b."
+    "ONLY game-version-sensitive numbers in the clean-room reader. Calibrated + VERIFIED LIVE",
+    "for build 23811903 (Godot 4.5.1): map-point wrappers reached via the managed heap, then",
+    "control = contiguous Rect2 { position@+0x4B8=1208, size@+0x4C0=1216 } anchored on the",
+    "known 56x56 size; node.parent@+0x128=296 found as the offset whose upward walk reaches",
+    "the MapScreen node. visible/name/children stay null — the heap-enumeration discovery",
+    "needs no native tree walk. IsCalibrated requires only position/size + parent. After a",
+    "game patch, re-derive with tools/RouteTheSpire2.Diag. See PROGRESS.md → Stage 1b."
   ],
   "godotOffsets": {
     "4.5.1": {
       "control": { "positionX": 1208, "positionY": 1212, "sizeX": 1216, "sizeY": 1220, "visible": null },
-      "node": { "name": null, "parent": null, "childrenPtr": null, "childrenCount": null }
+      "node": { "name": null, "parent": 296, "childrenPtr": null, "childrenCount": null }
     }
   }
 }

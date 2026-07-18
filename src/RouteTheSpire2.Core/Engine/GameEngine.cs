@@ -35,6 +35,11 @@ public sealed class GameEngine : IDisposable
     private DateTime _weightsMtime;
     private string? _savePath;
 
+    // map-point discovery cache (full heap scan throttled to REDISCOVER, positions re-read per tick)
+    private const int RediscoverMs = 500;
+    private MapPointCache? _mapCache;
+    private bool _mapOpen;
+
     public GameEngine(Bind bind, IGameReader reader, string saveRoot, string weightsPath,
         string? gameSettingsPath = null, Action<string>? log = null)
     {
@@ -88,20 +93,52 @@ public sealed class GameEngine : IDisposable
             MapOpen = false,
         };
 
-        // Memory-dependent map discovery — degrades to save-only snapshot until Stage 1.
+        // Memory-dependent map discovery. All ClrMD work (managed nav + heap enumeration) is
+        // throttled to the rediscover cadence; per-tick work is only cheap raw-memory position
+        // re-reads. Degrades to a save-only snapshot if not connected / not in a run / map
+        // closed / offsets uncalibrated.
         try
         {
             if (_reader.IsConnected && graph is not null)
             {
-                // Populated once the native Godot offsets are calibrated (Stage 1).
-                // MapDiscovery.Build(_reader, _bind, graph, adj, zoom) → nodes/path/clip.
+                if (_mapCache is null || DateTime.UtcNow - _mapCache.At > TimeSpan.FromMilliseconds(RediscoverMs))
+                {
+                    var (open, native) = ReadMapState(); // ClrMD nav (throttled)
+                    _mapOpen = open;
+                    _mapCache = open && native != 0
+                        ? MapDiscovery.Discover(_reader, _bind, graph, native) // heap scan (throttled)
+                        : new MapPointCache { MapScreenNative = native, OnPath = Array.Empty<MapPointRef>() };
+                }
+
+                if (_mapOpen && _mapCache.OnPath.Count > 0)
+                {
+                    var (nodes, path) = MapDiscovery.ReadPositions(_reader, _bind, _mapCache); // cheap raw reads
+                    return baseSnap with { MapOpen = true, MapNodes = nodes, MapPath = path };
+                }
             }
         }
-        catch (ReaderNotCalibratedException) { /* expected pre-Stage-1; save-only snapshot */ }
+        catch (ReaderNotCalibratedException) { /* offsets not filled — save-only snapshot */ }
         catch (Exception e) { _log($"discover: {e.Message}"); }
 
         return baseSnap;
     }
+
+    // Managed navigation: NGame.Instance → RootSceneContainer._currentScene (NRun) →
+    // GlobalUi → MapScreen → IsOpen + native pointer. All by name (patch-resilient).
+    private (bool MapOpen, ulong MapScreenNative) ReadMapState()
+    {
+        _reader.Flush();
+        var game = _reader.GetClass(_bind.Classes.Game);
+        var inst = game?.GetObject(F("gameInstance"));
+        var scene = inst?.GetObject(F("rootSceneContainer"))?.GetObject(F("currentScene"));
+        if (scene is null || scene.ClassName != _bind.Classes.RunScene) return (false, 0);
+        var mapScreen = scene.GetObject(F("globalUi"))?.GetObject(F("mapScreen"));
+        if (mapScreen is null) return (false, 0);
+        var open = mapScreen.GetBool(F("mapIsOpen")) ?? false;
+        return (open, mapScreen.GetPointer(F("nativePtr")));
+    }
+
+    private string F(string key) => _bind.Fields.TryGetValue(key, out var v) ? v : key;
 
     private WindowInfo SafeWindowInfo()
     {

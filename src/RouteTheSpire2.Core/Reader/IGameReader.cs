@@ -69,4 +69,13 @@ public interface IGameReader : IDisposable
     IDotNetObject? GetClass(string name);
     IGodotNode? GetNode(ulong ptr);
     IGodotControl? GetControl(ulong addr);
+
+    /// <summary>Live managed objects whose type name matches <paramref name="typeRegex"/> (heap scan).</summary>
+    IEnumerable<IDotNetObject> EnumerateManaged(string typeRegex);
+
+    /// <summary>Raw process-memory read (for the calibrated heap-based map discovery).</summary>
+    bool TryReadMemory(ulong address, Span<byte> buffer);
+
+    /// <summary>Drop cached managed heap data so the next read reflects current process state.</summary>
+    void Flush();
 }

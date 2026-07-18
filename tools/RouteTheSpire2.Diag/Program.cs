@@ -43,7 +43,7 @@ if (proc is null)
     return;
 }
 
-using var reader = new GameReader(bind);
+var reader = new GameReader(bind);
 var connected = reader.Connect(proc.Id);
 Console.WriteLine($"READER: pid={proc.Id} attached={connected}");
 if (!connected) return;
@@ -125,36 +125,85 @@ if (sizeOffsetHisto.Count > 0)
         }
 }
 
-// Node.parent hunt: all map points share the same parent (the "Points" container), so the
-// parent pointer is a value that's IDENTICAL across points and lands in the heap (unlike the
-// vtable/type pointers, which sit in module memory).
+// Definitive node.parent offset: the offset whose upward pointer-walk from a map point
+// REACHES the MapScreen native node. Scan every 8-byte slot; the parent pointer is the one
+// that produces a valid ancestry chain terminating at (or passing through) MapScreen.
+if (mapNative != 0 && points.Count > 0)
 {
-    var ptrs = points.Take(8).Select(p => p.GetPointer(bind.Fields["nativePtr"])).Where(x => x != 0).ToList();
-    if (ptrs.Count >= 3)
+    var start = points[0].GetPointer(bind.Fields["nativePtr"]);
+    Console.WriteLine($"  node.parent search (target MapScreen=0x{mapNative:X}) from 0x{start:X}:");
+    for (var off = 8; off <= 0x200; off += 8)
     {
-        var blocks = ptrs.Select(pp => { var b = new byte[0x300]; mem.ReadRaw(pp, b); return b; }).ToList();
-        ulong heapLo = ptrs.Min() & 0xFFFFFF0000000000UL; // rough heap band from the sample ptrs
-        Console.WriteLine("  constant heap-pointer offsets across points (Node.parent candidates):");
-        for (var off = 8; off + 8 <= 0x300; off += 8)
+        ulong cur = start;
+        var seen = new HashSet<ulong>();
+        int hops = 0;
+        var hit = false;
+        while (cur != 0 && hops < 80 && seen.Add(cur))
         {
-            var v0 = BitConverter.ToUInt64(blocks[0], off);
-            if (v0 < 0x10000000000UL || v0 > 0x2000000000000UL) continue; // plausible user-heap pointer
-            if ((v0 & 0xFFFFFF0000000000UL) != heapLo) continue;
-            if (blocks.All(b => BitConverter.ToUInt64(b, off) == v0))
-            {
-                // Follow the pointer; read its Control pos/size (0x4B8..0x4C4). A real parent
-                // Control has finite, plausible geometry — garbage rules a candidate out.
-                var pb = new byte[0x10];
-                var ok = mem.ReadRaw(v0 + 0x4B8, pb);
-                float px = ok ? BitConverter.ToSingle(pb, 0) : float.NaN;
-                float py = ok ? BitConverter.ToSingle(pb, 4) : float.NaN;
-                float sx = ok ? BitConverter.ToSingle(pb, 8) : float.NaN;
-                float sy = ok ? BitConverter.ToSingle(pb, 12) : float.NaN;
-                var plausible = ok && float.IsFinite(px) && float.IsFinite(sx) && sx is > 1 and < 20000 && sy is > 1 and < 20000;
-                Console.WriteLine($"    +0x{off:X3}: 0x{v0:X}  ->pos({px:0.#},{py:0.#}) size({sx:0.#},{sy:0.#}){(plausible ? "  <== Control-like (parent?)" : "")}");
-            }
+            var next = mem.ReadPointer(cur + (ulong)off);
+            if (next == mapNative) { hit = true; break; }
+            if (next < 0x10000000000UL || next > 0x2000000000000UL) break; // not a heap pointer
+            cur = next;
+            hops++;
         }
+        if (hit) Console.WriteLine($"    +0x{off:X}: REACHES MapScreen in {hops + 1} hops   <== node.parent");
     }
+}
+
+// --- Validate: sumToRoot positions (calibrated offsets) reproduce the save-graph coords ----
+if (mapNative != 0 && save is not null)
+{
+    const int OFF_POS = 0x4B8, OFF_SIZE = 0x4C0, OFF_PARENT = 0x128;
+    var graph = SaveGraph.BuildGraph(File.ReadAllText(save), RoutingConfig.Defaults());
+    if (graph is not null)
+    {
+        var geom = new List<RouteTheSpire2.Core.Geometry.GeomPoint>();
+        foreach (var p in points)
+        {
+            var np = p.GetPointer(bind.Fields["nativePtr"]);
+            if (np == 0) continue;
+            double sx = 0, sy = 0;
+            ulong cur = np;
+            var seen = new HashSet<ulong>();
+            var guard = 0;
+            while (cur != 0 && cur != mapNative && seen.Add(cur) && guard++ < 40)
+            {
+                var pb = new byte[8];
+                if (!mem.ReadRaw(cur + OFF_POS, pb)) break;
+                sx += BitConverter.ToSingle(pb, 0);
+                sy += BitConverter.ToSingle(pb, 4);
+                cur = mem.ReadPointer(cur + OFF_PARENT);
+            }
+            geom.Add(new RouteTheSpire2.Core.Geometry.GeomPoint { X = sx, Y = sy });
+        }
+        Console.WriteLine();
+        Console.WriteLine($"VALIDATION — summed {geom.Count} positions via sumToRoot (parent +0x{OFF_PARENT:X}):");
+        var ys = geom.Select(g => g.Y).OrderBy(v => v).ToList();
+        Console.WriteLine($"  Y range {ys.First():0} .. {ys.Last():0}; sample xy: " +
+                          string.Join("  ", geom.Take(4).Select(g => $"({g.X:0},{g.Y:0})")));
+        string? err = null;
+        RouteTheSpire2.Core.Geometry.GeometryCoords.AssignByGeometry(geom, graph.Points.Keys, e => err ??= e);
+        var assigned = geom.Count(g => g.Coord is not null);
+        Console.WriteLine(err is null
+            ? $"  geometry assignment: OK — {assigned}/{geom.Count} coords assigned, rows match the save graph  ✅ POSITIONS VERIFIED"
+            : $"  geometry assignment: {err}  (Y-cluster spacing may need scaling — inspect Y range above)");
+    }
+}
+
+// --- End-to-end: run the actual GameEngine and dump the snapshot it produces ---------------
+reader.Dispose(); // release this attach before the engine opens its own
+Console.WriteLine();
+Console.WriteLine("ENGINE SNAPSHOT (full pipeline: managed nav → discovery → snapshot):");
+using (var engineReader = new GameReader(bind))
+{
+    var weightsTmp = Path.Combine(Path.GetTempPath(), "rts2-diag-weights.json");
+    var engine = new GameEngine(bind, engineReader, saveRoot, weightsTmp, null, _ => { });
+    engine.TryConnect();
+    var snap = engine.Poll();
+    Console.WriteLine($"  mapOpen={snap.MapOpen} focused={snap.Focused} zoom={snap.Zoom:0.###} " +
+                      $"profile={snap.Profile} nodes={snap.MapNodes.Count} path={snap.MapPath.Count}");
+    foreach (var n in snap.MapNodes.Take(6))
+        Console.WriteLine($"    {n.Coord,-6} {n.Type,-10} ({n.X,7:0.#},{n.Y,8:0.#}) {n.Width:0}x{n.Height:0}");
 }
 
 // local helper: report float offsets whose value is within tol of target

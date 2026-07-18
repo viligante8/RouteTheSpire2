@@ -6,10 +6,12 @@ Untapped dependency), a modern WPF UI, resilience to game patches, and a CI pipe
 builds an installer and cuts GitHub Releases. Full design rationale in
 `the rewrite plan (untracked)`.
 
-Branch: **`dotnet-rewrite`** — **do not merge to main until the native reader is calibrated and
-the overlay is verified drawing in-game.** The old Node+PowerShell stack (and the proprietary
-`vendor/` binaries) has been **removed on this branch** for a clean merge; its behavior is
-preserved by the ported unit tests and the retained `harness/golden/` fixtures.
+Branch: **`dotnet-rewrite`** (pushed to `github.com/viligante8/RouteTheSpire2`, history scrubbed
+of the proprietary binaries). The clean-room reader is now **fully calibrated and verified live
+end-to-end** — the last step before merge is a human **visual** confirmation that the WPF
+overlay draws correctly in-game. The old Node+PowerShell stack (and the proprietary `vendor/`
+binaries) has been **removed on this branch**; behavior is preserved by the ported unit tests
+and the retained `harness/golden/` fixtures.
 
 ## Why
 
@@ -43,7 +45,8 @@ a `Snapshot` that the WPF `OverlayWindow`/`OverlayRenderer` draws directly.
 | 6 | Self-contained single-file publish + Inno Setup installer + portable zip | ✅ Done — publish verified locally (~172 MB exe) |
 | 7 | CI: version-file-driven release (installer + zip + source) | ✅ Done — workflows written, not yet run in Actions |
 | **1a** | **Clean-room reader — managed (ClrMD) half** | ✅ **Verified live** (see below) |
-| **1b** | **Clean-room reader — native Godot offsets** | 🚧 **The remaining gating item** |
+| **1b** | **Clean-room reader — native Godot offsets + discovery** | ✅ **Verified live end-to-end** (see below) |
+| — | `MapDiscovery` wired into `GameEngine.Poll` (two-phase, throttled) | ✅ Done — snapshot produces correct on-path nodes |
 | 4 | Resilience: version auto-detect, manifest self-update, `/dump` port | 🚧 Manifest + self-diagnosis scaffolded; auto-detect/self-update pending |
 | 8 | Delete Node/PowerShell/`vendor/` | ✅ Done — removed on this branch (golden fixtures kept) |
 
@@ -78,48 +81,44 @@ So `GetClass`, static + instance field reads (incl. auto-property backing fields
 object navigation, bool/pointer reads, and the native-pointer bridge are all proven on the
 real game. Map-open / covered-screen / run-state detection need **no** native offsets.
 
-## Stage 1b progress — native offsets partially calibrated LIVE ✅🚧
+## Stage 1b — native offsets calibrated + discovery verified LIVE ✅
 
-The calibration method is **proven and working** (`RouteTheSpire2.Diag`, game on the map): reach
-map-point wrappers via the ClrMD **managed heap** (`EnumerateManaged`, found exactly **61**
-`NNormalMapPoint` objects — matches save + golden), read each one's native `Control` pointer,
-and scan its memory anchored on the known **56×56** map-point size (from golden).
+The clean-room reader is **done and proven end-to-end** (`RouteTheSpire2.Diag`, game on the
+map). Method: reach map-point wrappers via the ClrMD **managed heap** (`EnumerateManaged` finds
+all `N*MapPoint` objects), read each one's native `Control` pointer, and calibrate offsets by
+anchoring on known geometry — no reverse-engineering of any third-party binary.
 
-Found and **written into `bind.manifest.json` → godotOffsets["4.5.1"].control**:
-- `positionX = 0x4B8 (1208)`, `positionY = 0x4BC (1212)` — the per-point local position
-  (varies per point; exactly what `sumToRoot` sums).
-- `sizeX = 0x4C0 (1216)`, `sizeY = 0x4C4 (1220)` — constant 56×56. It's a contiguous Godot
-  `Rect2 { position, size }`.
+Calibrated offsets, in `bind.manifest.json → godotOffsets["4.5.1"]` (build 23811903 / Godot 4.5.1):
+- `control.positionX = 1208 (0x4B8)`, `positionY = 1212` — per-point local position (a
+  contiguous Godot `Rect2`; exactly what `sumToRoot` sums up the parent chain).
+- `control.sizeX = 1216 (0x4C0)`, `sizeY = 1220` — 56×56 (constant; the calibration anchor).
+- `node.parent = 296 (0x128)` — found definitively: the offset whose upward walk from a map
+  point reaches the `MapScreen` native node (point → Points → TheMap → MapScreen, 3 hops).
 
-Still to find (same technique; the spike code in `RouteTheSpire2.Diag` is the harness):
-- **`control.visible`** — a bool (all map points stay visible even off-screen).
-- **`node.parent`** — shortlisted to a few constant heap-pointer offsets across points;
-  `+0x128` points to a full-screen (1920×1080) `Control` ancestor. Disambiguate the *immediate*
-  parent by testing each candidate offset as "parent" and confirming the chain walks up to the
-  MapScreen native node (captured in the same run).
-- **`node.name` / `node.childrenPtr` / `node.childrenCount`** — for the discovery walk /
-  `findChildByName` (or bypass the walk entirely using the heap-enumerated map points + save
-  graph, then only need parent to ascend for `sumToRoot`).
+The heap-enumeration approach **needs no native tree walk**, so `control.visible` /
+`node.name` / `childrenPtr` / `childrenCount` are unused and stay null; `IsCalibrated` now
+requires only what the discovery uses (Control position/size + Node.parent).
 
-Once filled, `GodotOffsets.IsCalibrated` flips true and the native reads stop throwing.
+**Verified two ways, live:**
+1. `sumToRoot` positions for **all** map points, fed through the geometry coord-assignment,
+   reproduce the save-graph rows exactly — `61/61 coords assigned, rows match` ✅.
+2. The full `GameEngine.Poll` pipeline (managed nav → `MapDiscovery` → `Snapshot`) returns
+   `mapOpen=True` with the correct **on-path** nodes in path order, right coords/types/sizes
+   and real screen positions.
 
-### Then: gate + wire in
+`MapDiscovery` (in `Core/Engine`) is wired into `GameEngine.Poll` with the original two-phase
+split: full heap rediscovery throttled to 500 ms, cheap raw-memory position re-reads every tick
+(so no ClrMD work on the hot path).
 
-The **native Godot Control/Node reads are not yet fully calibrated** (visible + tree walk): `bind.manifest.json → godotOffsets` holds
-`null` placeholders, so `GodotNativeReader` throws `ReaderNotCalibratedException` and the
-engine yields a save-only snapshot. To finish:
+### What's left before merge
 
-1. Derive `Control` (positionX/Y, sizeX/Y, visible) and `Node` (name, parent, childrenPtr,
-   childrenCount) struct offsets from **Godot 4.5.1's MIT C++ source** (NOT by reverse-
-   engineering `untapped-scry.node`). Fill them into `godotOffsets["4.5.1"]`.
-2. Also resolve the native→managed bridge (`GodotNode.GetDotNetObject`, port of
-   `getDotNetCoreObject`) via the CoreCLR binding.
-3. **Gate against `harness/golden/`** using the differential harness: `RouteTheSpire2.Diag`'s
-   live output must match the golden snapshots (exact on discrete fields, float-eps on
-   positions). This is the GO/NO-GO — do not delete the old stack until it passes.
-
-Everything downstream (discovery walk, `sumToRoot`, HUD detection, covered-screen check) then
-wires into `GameEngine.Poll` where the `// MapDiscovery.Build(...)` placeholder is.
+- **Human visual check**: run the app in-game and confirm the WPF overlay actually draws the
+  gold path/circles/letters aligned to the map, is click-through, hides on alt-tab, and the
+  colour flips on the low-HP defensive reroute. The *data* feeding the renderer is verified;
+  the pixels are not (can't be checked headless).
+- Optional polish: covered-screen detection (hide over deck/other screens — fields already in
+  the manifest), the floating "PATH" settings button, DPI/transparency tuning over fullscreen.
+- Then: bump `VERSION`, let CI cut the first release, and merge to `main`.
 
 ## Also pending (non-blocking)
 
