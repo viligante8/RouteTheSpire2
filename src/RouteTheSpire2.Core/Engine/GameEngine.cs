@@ -55,9 +55,10 @@ public sealed class GameEngine : IDisposable
     /// <summary>Current desired poll interval (ms), following the game's fps_limit.</summary>
     public int PollMs => _pollMs;
 
-    /// <summary>Try to attach the reader to the running game process, if any.</summary>
+    /// <summary>Try to attach the reader to the running game process, if any. No-op if already attached.</summary>
     public bool TryConnect()
     {
+        if (_reader.IsConnected) return true;
         var proc = Process.GetProcessesByName("SlayTheSpire2").FirstOrDefault();
         if (proc is null) return false;
         var ok = _reader.Connect(proc.Id);

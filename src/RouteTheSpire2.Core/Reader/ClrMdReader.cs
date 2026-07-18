@@ -20,6 +20,7 @@ public sealed class ClrConnection : IDisposable
     {
         try
         {
+            Dispose(); // release any prior attach so re-connect never leaks a DataTarget
             _dataTarget = DataTarget.AttachToProcess(pid, suspend: false);
             var info = _dataTarget.ClrVersions.FirstOrDefault();
             if (info is null) { Dispose(); return false; }
