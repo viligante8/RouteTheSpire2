@@ -1,6 +1,5 @@
 using System.IO;
 using System.Windows;
-using System.Windows.Threading;
 using RouteTheSpire2.Core.Engine;
 using RouteTheSpire2.Core.Reader;
 
@@ -8,18 +7,24 @@ namespace RouteTheSpire2.App;
 
 /// <summary>
 /// Application bootstrap — the single-process replacement for launch.vbs + render.ps1 +
-/// overlay.mjs. Owns the tray icon, the transparent overlay window, and the poll loop
-/// that drives the in-process <see cref="GameEngine"/>. Single-instance via a named mutex.
+/// overlay.mjs. Owns the tray icon, the transparent overlay window + floating PATH button,
+/// and a background poll loop driving the in-process <see cref="GameEngine"/> (kept off the
+/// UI thread so the 500 ms heap rediscovery never stutters the overlay). Single-instance.
 /// </summary>
 public partial class App : Application
 {
     private Mutex? _mutex;
     private TrayIcon? _tray;
     private OverlayWindow? _overlay;
+    private PathButton? _pathButton;
+    private SettingsWindow? _settingsWindow;
     private GameEngine? _engine;
-    private DispatcherTimer? _timer;
     private OverlaySettings _settings = new();
-    private int _reconnectTick;
+
+    private Thread? _pollThread;
+    private volatile bool _running;
+    private int _hideCount;   // focus-gate debounce (hide only after N consecutive hidden frames)
+    private int _frame;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -39,34 +44,80 @@ public partial class App : Application
             AppPaths.ResolveGameSettings(), Log);
         _engine.TryConnect();
 
+        // Create both windows once (applies the ex-styles), then keep them hidden until shown.
         _overlay = new OverlayWindow();
+        _overlay.Show();
+        _overlay.SetShown(false);
+
+        _pathButton = new PathButton();
+        _pathButton.Clicked += ShowSettings;
+        _pathButton.Show();
+        _pathButton.SetShown(false);
 
         _tray = new TrayIcon(_settings.Enabled);
         _tray.SettingsRequested += ShowSettings;
         _tray.EnabledToggled += en => { _settings.Enabled = en; _settings.Save(); };
-        _tray.DumpRequested += () => Log("DUMP requested (scene-tree dump lands with Stage-1 reader)");
+        _tray.DumpRequested += () => Log("DUMP requested — run tools/RouteTheSpire2.Diag for the scene dump");
         _tray.ExitRequested += () => Dispatcher.Invoke(Shutdown);
 
-        _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
-        _timer.Tick += Tick;
-        _timer.Start();
+        _running = true;
+        _pollThread = new Thread(PollLoop) { IsBackground = true, Name = "poll" };
+        _pollThread.Start();
     }
 
-    private void Tick(object? sender, EventArgs e)
+    // Background thread: poll the engine, marshal each snapshot to the UI thread to render.
+    private void PollLoop()
     {
-        if (_engine is null || _overlay is null) return;
-        try
+        var reconnect = 0;
+        while (_running)
         {
-            var snap = _engine.Poll();
-            _overlay.Apply(snap, _settings);
-            if (_timer is not null) _timer.Interval = TimeSpan.FromMilliseconds(Math.Max(4, snap.PollMs));
+            Snapshot snap;
+            try { snap = _engine!.Poll(); }
+            catch (Exception ex) { Log("poll: " + ex.Message); snap = Snapshot.Empty; }
 
-            // Periodically (re)attach to the game process if not connected.
-            if (++_reconnectTick >= 60) { _reconnectTick = 0; _engine.TryConnect(); }
+            try { Dispatcher.Invoke(() => ApplyFrame(snap)); }
+            catch (System.Threading.Tasks.TaskCanceledException) { break; } // shutting down
+
+            // Re-attach roughly every 2s (handles the game starting/restarting). Reader access
+            // stays on THIS thread only.
+            if (++reconnect >= 20) { reconnect = 0; try { _engine!.TryConnect(); } catch { } }
+
+            Thread.Sleep(Math.Max(8, snap.PollMs));
         }
-        catch (Exception ex)
+    }
+
+    // UI thread: apply one frame to the overlay + PATH button, with focus gating + debounce.
+    private void ApplyFrame(Snapshot snap)
+    {
+        if (_overlay is null || _pathButton is null) return;
+        _frame++;
+
+        var dlgFocused = _settingsWindow is { IsVisible: true, IsActive: true };
+        var showNow = _settings.Enabled && snap.MapOpen && (snap.Focused || dlgFocused);
+        _hideCount = showNow ? 0 : _hideCount + 1;
+        var show = showNow || _hideCount < 5; // debounce: keep visible a few frames to avoid flicker
+
+        if (show)
         {
-            Log("tick: " + ex.Message);
+            _overlay.Render(snap, _settings);
+            _overlay.SetShown(true);
+            if (_frame % 15 == 0) _overlay.ReassertTopmost(); // survive the game re-asserting topmost
+
+            // PATH button at the right edge, unless our own settings dialog is focused.
+            if (!dlgFocused && snap.MapOpen && snap.Focused)
+            {
+                _pathButton.Place(snap.X + snap.W, snap.Y + snap.H / 2, _overlay.DipScale());
+                _pathButton.SetShown(true);
+            }
+            else
+            {
+                _pathButton.SetShown(false);
+            }
+        }
+        else
+        {
+            _overlay.SetShown(false);
+            _pathButton.SetShown(false);
         }
     }
 
@@ -74,10 +125,16 @@ public partial class App : Application
     {
         Dispatcher.Invoke(() =>
         {
-            var win = new SettingsWindow(_settings);
-            win.Saved += () => { _settings.Save(); _tray?.SetEnabled(_settings.Enabled); };
-            win.Show();
-            win.Activate();
+            if (_settingsWindow is { IsVisible: true })
+            {
+                _settingsWindow.Activate();
+                return;
+            }
+            _settingsWindow = new SettingsWindow(_settings);
+            _settingsWindow.Saved += () => { _settings.Save(); _tray?.SetEnabled(_settings.Enabled); };
+            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            _settingsWindow.Show();
+            _settingsWindow.Activate();
         });
     }
 
@@ -89,8 +146,9 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _running = false;
+        _pollThread?.Join(500);
         NativeInterop.timeEndPeriod(1);
-        _timer?.Stop();
         _engine?.Dispose();
         _tray?.Dispose();
         _mutex?.Dispose();

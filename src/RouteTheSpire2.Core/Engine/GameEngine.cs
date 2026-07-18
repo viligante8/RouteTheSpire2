@@ -35,10 +35,20 @@ public sealed class GameEngine : IDisposable
     private DateTime _weightsMtime;
     private string? _savePath;
 
-    // map-point discovery cache (full heap scan throttled to REDISCOVER, positions re-read per tick)
+    // Three cadences so scroll tracks smoothly and show/hide stays responsive without heavy
+    // ClrMD work on the hot path:
+    //   every tick — raw-memory position re-reads (stable native pointers): smooth tracking.
+    //   ~StateMs   — managed nav: map-open, covered-screen, HUD-clip, MapScreen native ptr.
+    //   ~Rediscover— heap enumeration to refresh the map-point set.
     private const int RediscoverMs = 500;
+    private const int StateMs = 100;
     private MapPointCache? _mapCache;
     private bool _mapOpen;
+    private ulong _mapScreenNative;
+    private double _clipTop;
+    private int _aspectSetting;      // 0 = auto; else AspectRatioSetting enum (1=4:3 2=16:10 3=16:9 4=21:9)
+    private bool _fullscreen = true;
+    private DateTime _lastState = DateTime.MinValue;
 
     public GameEngine(Bind bind, IGameReader reader, string saveRoot, string weightsPath,
         string? gameSettingsPath = null, Action<string>? log = null)
@@ -55,14 +65,22 @@ public sealed class GameEngine : IDisposable
     /// <summary>Current desired poll interval (ms), following the game's fps_limit.</summary>
     public int PollMs => _pollMs;
 
-    /// <summary>Try to attach the reader to the running game process, if any. No-op if already attached.</summary>
+    private int _connectedPid;
+
+    /// <summary>Attach the reader to the running game. No-op if already attached to the same pid;
+    /// re-attaches if the game restarted under a new pid.</summary>
     public bool TryConnect()
     {
-        if (_reader.IsConnected) return true;
         var proc = Process.GetProcessesByName("SlayTheSpire2").FirstOrDefault();
-        if (proc is null) return false;
+        if (proc is null) return _reader.IsConnected;
+        if (_reader.IsConnected && proc.Id == _connectedPid) return true;
         var ok = _reader.Connect(proc.Id);
-        if (ok) _log($"READER: connected to pid {proc.Id} (managed={_reader.IsConnected})");
+        if (ok)
+        {
+            _connectedPid = proc.Id;
+            _mapCache = null; _mapOpen = false; _lastState = DateTime.MinValue;
+            _log($"READER: connected to pid {proc.Id} (managed={_reader.IsConnected})");
+        }
         return ok;
     }
 
@@ -75,11 +93,19 @@ public sealed class GameEngine : IDisposable
         var win = SafeWindowInfo();
         if (!win.Exists) return Snapshot.Empty with { PollMs = _pollMs };
 
+        // Managed state (map-open, covered-screen, HUD clip, display settings, MapScreen native
+        // ptr) — refreshed at StateMs so show/hide stays responsive without ClrMD every tick.
+        if (_reader.IsConnected && graph is not null
+            && DateTime.UtcNow - _lastState > TimeSpan.FromMilliseconds(StateMs))
+        {
+            _lastState = DateTime.UtcNow;
+            try { RefreshMapState(); }
+            catch (Exception e) { _log($"state: {e.Message}"); _mapOpen = false; }
+        }
+        if (!_reader.IsConnected) _mapOpen = false;
+
         var wr = win.Rect;
-        // Content resolution / zoom. Settings (fullscreen/aspect) come from the reader when
-        // connected; otherwise assume the window is the content area (zoom ≈ 1).
-        var (setting, isFullscreen) = ReadDisplaySettings();
-        var contentRes = ScreenGeometry.ContentRes(setting, isFullscreen, wr);
+        var contentRes = ScreenGeometry.ContentRes(_aspectSetting, _fullscreen, wr);
         var adj = ScreenGeometry.AdjustBlackBars(wr, contentRes);
         var zoom = adj.Width * contentRes.Height / contentRes.Width / 1080.0;
 
@@ -91,29 +117,23 @@ public sealed class GameEngine : IDisposable
             Focused = win.Active,
             PollMs = _pollMs,
             Profile = graph?.Profile ?? "normal",
+            ClipTop = _clipTop,
             MapOpen = false,
         };
 
-        // Memory-dependent map discovery. All ClrMD work (managed nav + heap enumeration) is
-        // throttled to the rediscover cadence; per-tick work is only cheap raw-memory position
-        // re-reads. Degrades to a save-only snapshot if not connected / not in a run / map
-        // closed / offsets uncalibrated.
+        // Map discovery. Heap enumeration throttled to Rediscover; positions re-read every tick
+        // from the cached (stable) native pointers via raw memory — smooth scroll tracking.
         try
         {
-            if (_reader.IsConnected && graph is not null)
+            if (_mapOpen && _mapScreenNative != 0 && graph is not null)
             {
-                if (_mapCache is null || DateTime.UtcNow - _mapCache.At > TimeSpan.FromMilliseconds(RediscoverMs))
-                {
-                    var (open, native) = ReadMapState(); // ClrMD nav (throttled)
-                    _mapOpen = open;
-                    _mapCache = open && native != 0
-                        ? MapDiscovery.Discover(_reader, _bind, graph, native) // heap scan (throttled)
-                        : new MapPointCache { MapScreenNative = native, OnPath = Array.Empty<MapPointRef>() };
-                }
+                if (_mapCache is null || _mapCache.MapScreenNative != _mapScreenNative
+                    || DateTime.UtcNow - _mapCache.At > TimeSpan.FromMilliseconds(RediscoverMs))
+                    _mapCache = MapDiscovery.Discover(_reader, _bind, graph, _mapScreenNative);
 
-                if (_mapOpen && _mapCache.OnPath.Count > 0)
+                if (_mapCache.OnPath.Count > 0)
                 {
-                    var (nodes, path) = MapDiscovery.ReadPositions(_reader, _bind, _mapCache); // cheap raw reads
+                    var (nodes, path) = MapDiscovery.ReadPositions(_reader, _bind, _mapCache);
                     return baseSnap with { MapOpen = true, MapNodes = nodes, MapPath = path };
                 }
             }
@@ -124,19 +144,81 @@ public sealed class GameEngine : IDisposable
         return baseSnap;
     }
 
-    // Managed navigation: NGame.Instance → RootSceneContainer._currentScene (NRun) →
-    // GlobalUi → MapScreen → IsOpen + native pointer. All by name (patch-resilient).
-    private (bool MapOpen, ulong MapScreenNative) ReadMapState()
+    // Managed navigation (by name, patch-resilient): NGame.Instance → _currentScene (NRun) →
+    // GlobalUi → { MapScreen.IsOpen + native ptr, covered-screen, TopBar HUD clip } and the
+    // display settings for zoom. Runs at StateMs, not every tick.
+    private void RefreshMapState()
     {
         _reader.Flush();
-        var game = _reader.GetClass(_bind.Classes.Game);
-        var inst = game?.GetObject(F("gameInstance"));
+        var inst = _reader.GetClass(_bind.Classes.Game)?.GetObject(F("gameInstance"));
         var scene = inst?.GetObject(F("rootSceneContainer"))?.GetObject(F("currentScene"));
-        if (scene is null || scene.ClassName != _bind.Classes.RunScene) return (false, 0);
-        var mapScreen = scene.GetObject(F("globalUi"))?.GetObject(F("mapScreen"));
-        if (mapScreen is null) return (false, 0);
+        if (scene is null || scene.ClassName != _bind.Classes.RunScene) { _mapOpen = false; _mapScreenNative = 0; return; }
+
+        var gui = scene.GetObject(F("globalUi"));
+        var mapScreen = gui?.GetObject(F("mapScreen"));
+        if (gui is null || mapScreen is null) { _mapOpen = false; _mapScreenNative = 0; return; }
+
         var open = mapScreen.GetBool(F("mapIsOpen")) ?? false;
-        return (open, mapScreen.GetPointer(F("nativePtr")));
+        _mapOpen = open && !IsCovered(gui); // hide when a capstone screen (deck etc.) or submenu covers the map
+        _mapScreenNative = mapScreen.GetPointer(F("nativePtr"));
+        _clipTop = ClipTopFromTopBar(gui);
+        ReadDisplaySettings();
+    }
+
+    // Covered-screen: CapstoneContainer.CurrentCapstoneScreen != null, OR a submenu is stacked.
+    private bool IsCovered(IDotNetObject gui)
+    {
+        var capstone = gui.GetObject(F("capstoneContainer"))?.GetObject(F("currentCapstone"));
+        if (capstone is not null) return true;
+        var size = gui.GetObject(F("submenuStack"))?.GetObject(F("submenuInner"))
+                      ?.GetObject(F("submenuList"))?.GetNumber(F("listSize"));
+        return size is > 0;
+    }
+
+    // HUD clip line = bottom edge of the TopBar control (position summed to root + its height).
+    private double ClipTopFromTopBar(IDotNetObject gui)
+    {
+        var off = _bind.OffsetsForCurrentVersion();
+        if (off is null || !off.IsCalibrated) return 0;
+        var ptr = gui.GetObject(F("topBar"))?.GetPointer(F("nativePtr")) ?? 0;
+        if (ptr == 0) return 0;
+        int posY = off.Control.PositionY!.Value, sizeY = off.Control.SizeY!.Value, parent = off.Node.Parent!.Value;
+        double y = 0;
+        ulong cur = ptr;
+        var seen = new HashSet<ulong>();
+        for (var d = 0; cur != 0 && d < 32 && seen.Add(cur); d++)
+        {
+            y += ReadF32(cur + (ulong)posY);
+            cur = ReadPtr(cur + (ulong)parent);
+        }
+        return y + ReadF32(ptr + (ulong)sizeY);
+    }
+
+    // Read the game's display settings (SettingsSave) for accurate content-res/zoom; auto on failure.
+    private void ReadDisplaySettings()
+    {
+        _aspectSetting = 0;
+        _fullscreen = true;
+        try
+        {
+            var s = _reader.GetClass(_bind.Classes.Settings);
+            if (s is null) return;
+            if (s.GetNumber(F("aspectRatio")) is { } a) _aspectSetting = (int)a;
+            if (s.GetBool(F("fullscreen")) is { } f) _fullscreen = f;
+        }
+        catch { /* keep auto */ }
+    }
+
+    private float ReadF32(ulong addr)
+    {
+        Span<byte> b = stackalloc byte[4];
+        return _reader.TryReadMemory(addr, b) ? BitConverter.ToSingle(b) : 0;
+    }
+
+    private ulong ReadPtr(ulong addr)
+    {
+        Span<byte> b = stackalloc byte[8];
+        return _reader.TryReadMemory(addr, b) ? BitConverter.ToUInt64(b) : 0;
     }
 
     private string F(string key) => _bind.Fields.TryGetValue(key, out var v) ? v : key;
@@ -145,12 +227,6 @@ public sealed class GameEngine : IDisposable
     {
         try { return _reader.GetWindowInfo(_bind.Window.Class, _bind.Window.Title); }
         catch { return default; }
-    }
-
-    private (int Setting, bool Fullscreen) ReadDisplaySettings()
-    {
-        // 0 => auto aspect (works without the reader). Refined via SettingsSave when connected.
-        return (0, true);
     }
 
     // Port of loadGraph's file/mtime gating around the pure SaveGraph.BuildGraph.

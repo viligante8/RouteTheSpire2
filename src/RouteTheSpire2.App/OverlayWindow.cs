@@ -34,38 +34,49 @@ public sealed class OverlayWindow : Window
         Top = 0;
     }
 
+    private nint _hwnd;
+    private bool _shown;
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var ex = NativeInterop.GetWindowLong(hwnd, NativeInterop.GWL_EXSTYLE);
-        NativeInterop.SetWindowLong(hwnd, NativeInterop.GWL_EXSTYLE,
+        _hwnd = new WindowInteropHelper(this).Handle;
+        var ex = NativeInterop.GetWindowLong(_hwnd, NativeInterop.GWL_EXSTYLE);
+        NativeInterop.SetWindowLong(_hwnd, NativeInterop.GWL_EXSTYLE,
             ex | NativeInterop.WS_EX_TRANSPARENT | NativeInterop.WS_EX_NOACTIVATE | NativeInterop.WS_EX_TOOLWINDOW);
+        NativeInterop.ShowWindow(_hwnd, NativeInterop.SW_HIDE); // start hidden; toggled via ShowWindow (never activates)
     }
 
-    /// <summary>Push a new frame: reposition to the game content rect and redraw.</summary>
-    public void Apply(Snapshot s, OverlaySettings settings)
+    /// <summary>Reposition to the game content rect and redraw (call every frame while shown).</summary>
+    public void Render(Snapshot s, OverlaySettings settings)
     {
-        var show = settings.Enabled && s.MapOpen && s.Focused;
-        if (!show)
-        {
-            if (IsVisible) Hide();
-            return;
-        }
-
-        // Snapshot rect is in device pixels (Win32); convert to WPF DIPs.
         var scale = DipScale();
         Left = s.X / scale;
         Top = s.Y / scale;
         Width = Math.Max(1, s.W / scale);
         Height = Math.Max(1, s.H / scale);
         Opacity = settings.Opacity / 100.0;
-
         _renderer.Update(s, settings);
-        if (!IsVisible) Show();
     }
 
-    private double DipScale()
+    /// <summary>Show/hide (WS_EX_NOACTIVATE means showing never steals focus); re-assert topmost when shown.</summary>
+    public void SetShown(bool shown)
+    {
+        var vis = shown ? Visibility.Visible : Visibility.Hidden;
+        if (Visibility != vis) Visibility = vis;
+        if (shown) ReassertTopmost();
+        _shown = shown;
+    }
+
+    /// <summary>Push back to the top of the z-order (survives the game relaunching over us).</summary>
+    public void ReassertTopmost()
+    {
+        if (_hwnd == 0) return;
+        NativeInterop.SetWindowPos(_hwnd, NativeInterop.HWND_TOPMOST, 0, 0, 0, 0,
+            NativeInterop.SWP_NOMOVE | NativeInterop.SWP_NOSIZE | NativeInterop.SWP_NOACTIVATE);
+    }
+
+    public double DipScale()
     {
         var src = PresentationSource.FromVisual(this);
         return src?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;

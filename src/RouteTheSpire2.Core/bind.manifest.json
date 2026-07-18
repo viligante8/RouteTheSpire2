@@ -27,6 +27,7 @@
     "rootSceneContainer": "RootSceneContainer",
     "currentScene": "_currentScene",
     "globalUi": "GlobalUi",
+    "topBar": "TopBar",
     "mapScreen": "MapScreen",
     "mapIsOpen": "IsOpen",
     "capstoneContainer": "CapstoneContainer",

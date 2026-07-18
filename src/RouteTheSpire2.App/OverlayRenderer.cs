@@ -45,11 +45,18 @@ public sealed class OverlayRenderer : FrameworkElement
         linePen.Freeze();
         circlePen.Freeze();
 
+        // Snapshot positions are DEVICE pixels; WPF draws in DIPs. Draw everything in device-px
+        // space by pre-scaling by 1/dpiScale, so the path aligns at any monitor DPI.
+        var dpi = VisualTreeHelper.GetDpi(this);
+        dc.PushTransform(new ScaleTransform(1.0 / dpi.DpiScaleX, 1.0 / dpi.DpiScaleY));
+        var devW = ActualWidth * dpi.DpiScaleX;
+        var devH = ActualHeight * dpi.DpiScaleY;
+
         // HUD clip: draw only below the HUD bar (clipTop is content px; scale by zoom).
         var clipTop = s.ClipTop * z;
         var pushedClip = clipTop > 0;
         if (pushedClip)
-            dc.PushClip(new RectangleGeometry(new Rect(0, clipTop, ActualWidth, Math.Max(0, ActualHeight - clipTop))));
+            dc.PushClip(new RectangleGeometry(new Rect(0, clipTop, devW, Math.Max(0, devH - clipTop))));
 
         // Path line.
         for (var i = 1; i < s.MapPath.Count; i++)
@@ -77,6 +84,7 @@ public sealed class OverlayRenderer : FrameworkElement
         }
 
         if (pushedClip) dc.Pop();
+        dc.Pop(); // scale transform
     }
 
     private static Color ParseColor(string hex)

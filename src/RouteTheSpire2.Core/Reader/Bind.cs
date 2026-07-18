@@ -131,7 +131,7 @@ public sealed class Bind
         {
             ["gameInstance"] = "Instance", ["nativePtr"] = "NativePtr",
             ["rootSceneContainer"] = "RootSceneContainer", ["currentScene"] = "_currentScene",
-            ["globalUi"] = "GlobalUi", ["mapScreen"] = "MapScreen", ["mapIsOpen"] = "IsOpen",
+            ["globalUi"] = "GlobalUi", ["topBar"] = "TopBar", ["mapScreen"] = "MapScreen", ["mapIsOpen"] = "IsOpen",
             ["capstoneContainer"] = "CapstoneContainer", ["currentCapstone"] = "CurrentCapstoneScreen",
             ["submenuStack"] = "SubmenuStack", ["submenuInner"] = "Stack",
             ["submenuList"] = "_submenus", ["listSize"] = "_size",

@@ -35,18 +35,27 @@ public sealed class ClrConnection : IDisposable
     }
 
     /// <summary>Drop cached heap data so the next read reflects current process state.</summary>
-    public void Flush() => _runtime?.FlushCachedData();
+    public void Flush()
+    {
+        _typeCache.Clear(); // ClrType handles are invalidated by a flush
+        _runtime?.FlushCachedData();
+    }
 
-    /// <summary>Resolve a type by fully-qualified name across all loaded modules.</summary>
+    private readonly Dictionary<string, ClrType?> _typeCache = new();
+
+    /// <summary>Resolve a type by fully-qualified name across all loaded modules (memoized).</summary>
     public ClrType? GetTypeByName(string name)
     {
         if (_runtime is null) return null;
+        if (_typeCache.TryGetValue(name, out var cached)) return cached;
+        ClrType? found = null;
         foreach (var module in _runtime.EnumerateModules())
         {
-            var t = module.GetTypeByName(name);
-            if (t is not null) return t;
+            found = module.GetTypeByName(name);
+            if (found is not null) break;
         }
-        return null;
+        _typeCache[name] = found;
+        return found;
     }
 
     /// <summary>
