@@ -23,6 +23,7 @@
         <Style TargetType="CheckBox">
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,4"/>
+            <Setter Property="Foreground" Value="#EEE"/>
         </Style>
         <Style x:Key="Header" TargetType="TextBlock">
             <Setter Property="Foreground" Value="#FFC828"/>
