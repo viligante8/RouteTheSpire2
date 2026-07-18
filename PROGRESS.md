@@ -1,0 +1,115 @@
+# Pure-.NET rewrite — progress & status
+
+Tracks the migration of this overlay from **Node.js engine + PowerShell renderer** to a
+single **self-contained .NET 9 desktop app** with its own memory reader (no HearthSim /
+Untapped dependency), a modern WPF UI, resilience to game patches, and a CI pipeline that
+builds an installer and cuts GitHub Releases. Full design rationale in
+`the rewrite plan (untracked)`.
+
+Branch: **`dotnet-rewrite`**. The old Node+PowerShell stack is still present and untouched —
+it is deleted only once the .NET reader reaches parity (Stage 8).
+
+## Why
+
+The Node/PowerShell overlay works, but it cannot be distributed: every memory read goes
+through HearthSim's proprietary, `UNLICENSED` `untapped-scry.node` (see `vendor/NOTICE.md`),
+and it also requires Node on PATH and hardcodes the author's Steam ID. The rewrite makes the
+build legally shippable (own ClrMD-based reader), zero-external-dependency (self-contained
+single-file), maintainable (WPF/MVVM), and patch-resilient (externalized binding manifest).
+
+## Architecture
+
+```
+Sts2Overlay.sln  (net9.0-windows)
+├─ src/Sts2Overlay.Core   — no UI: reader seam, engine, routing, save parsing, config, BIND
+├─ src/Sts2Overlay.App    — WPF overlay + WinForms tray + settings; single-file WinExe
+├─ tests/Sts2Overlay.Core.Tests — 28 tests, the no-regression gate
+└─ tools/Sts2Overlay.Diag — offline save-graph dump + live reader probe (harness entry)
+```
+
+The old three-process HTTP design collapses into one process: `GameEngine.Poll()` produces
+a `Snapshot` that the WPF `OverlayWindow`/`OverlayRenderer` draws directly.
+
+## Status by stage
+
+| Stage | What | State |
+|---|---|---|
+| 0 | Solution skeleton, VERSION, LICENSE, CI build/test | ✅ Done |
+| 2 | Pure-logic port (routing, save graph, config, geometry) + unit tests | ✅ Done — 28 tests green |
+| — | Reader **seam** (`IGameReader`), Snapshot, BIND manifest, GameEngine | ✅ Done — builds |
+| 3 | WPF overlay window + renderer + tray + settings + bootstrap | ✅ Done — builds; **runtime not yet driven against the live game** |
+| 6 | Self-contained single-file publish + Inno Setup installer + portable zip | ✅ Done — publish verified locally (~172 MB exe) |
+| 7 | CI: version-file-driven release (installer + zip + source) | ✅ Done — workflows written, not yet run in Actions |
+| **1a** | **Clean-room reader — managed (ClrMD) half** | ✅ **Verified live** (see below) |
+| **1b** | **Clean-room reader — native Godot offsets** | 🚧 **The remaining gating item** |
+| 4 | Resilience: version auto-detect, manifest self-update, `/dump` port | 🚧 Manifest + self-diagnosis scaffolded; auto-detect/self-update pending |
+| 8 | Delete Node/PowerShell/`vendor/` | ⬜ Not started (blocked on Stage 1 parity) |
+
+## What works today
+
+- **All pure logic is ported and unit-tested** to behave identically to the Node engine
+  (`RoutingTests` mirrors `harness/test-routing.mjs` case-for-case; plus config/save/geometry).
+- The app **builds, publishes to a single self-contained exe, and runs the tray + poll loop**.
+- With no game running (or an uncalibrated reader) it **degrades cleanly**: resolves the
+  active run's optimal path from the save file, but draws nothing (needs on-screen positions).
+- `Sts2Overlay.Diag` prints the resolved save graph offline — useful with the game closed.
+
+## Live-verified: the managed reader works (Stage 1a) ✅
+
+Run against a live game on the map (`Sts2Overlay.Diag`), the clean-room ClrMD reader attached
+to the CoreCLR process and resolved the **entire managed navigation path by name** — no
+HearthSim code, no hardcoded addresses:
+
+```
+CLASS NGame              → MegaCrit.Sts2.Core.Nodes.NGame
+  .Instance              → NGame              (static auto-property backing field)
+  .NativePtr             → 0x1AA75F709A0      (.NET → native pointer bridge works)
+  .RootSceneContainer    → NSceneContainer
+  ._currentScene         → NRun               (in a run)
+  GlobalUi               → NGlobalUi          (read off the scene, NRun.Instance.GlobalUi)
+  GlobalUi.MapScreen     → NMapScreen
+  MapScreen.IsOpen       → True               ← map-open detection: 100% managed, no offsets
+  MapScreen.NativePtr    → 0x1AA6B909850      ← native root for the map-point walk
+```
+
+So `GetClass`, static + instance field reads (incl. auto-property backing fields), nested
+object navigation, bool/pointer reads, and the native-pointer bridge are all proven on the
+real game. Map-open / covered-screen / run-state detection need **no** native offsets.
+
+## The remaining gating item — Stage 1b (native Godot offsets)
+
+The **native Godot Control/Node reads are not yet calibrated** (map-point geometry + tree walk): `bind.manifest.json → godotOffsets` holds
+`null` placeholders, so `GodotNativeReader` throws `ReaderNotCalibratedException` and the
+engine yields a save-only snapshot. To finish:
+
+1. Derive `Control` (positionX/Y, sizeX/Y, visible) and `Node` (name, parent, childrenPtr,
+   childrenCount) struct offsets from **Godot 4.5.1's MIT C++ source** (NOT by reverse-
+   engineering `untapped-scry.node`). Fill them into `godotOffsets["4.5.1"]`.
+2. Also resolve the native→managed bridge (`GodotNode.GetDotNetObject`, port of
+   `getDotNetCoreObject`) via the CoreCLR binding.
+3. **Gate against `harness/golden/`** using the differential harness: `Sts2Overlay.Diag`'s
+   live output must match the golden snapshots (exact on discrete fields, float-eps on
+   positions). This is the GO/NO-GO — do not delete the old stack until it passes.
+
+Everything downstream (discovery walk, `sumToRoot`, HUD detection, covered-screen check) then
+wires into `GameEngine.Poll` where the `// MapDiscovery.Build(...)` placeholder is.
+
+## Also pending (non-blocking)
+
+- WPF overlay runtime tuning against the live game (DPI scaling of the game rect, transparency
+  behavior over fullscreen, z-order re-assert, the floating "PATH" button — not yet ported).
+- Settings window is functional but not yet visually matched to the old slide-in `settings.xaml`.
+- Version auto-detect + optional remote manifest self-update (Stage 4).
+- First real CI run (push a `VERSION` bump to master once Stage 1 lands).
+
+## How to work on it
+
+```bash
+dotnet build Sts2Overlay.sln -c Release
+dotnet test tests/Sts2Overlay.Core.Tests/Sts2Overlay.Core.Tests.csproj   # 28 green
+dotnet run --project tools/Sts2Overlay.Diag                              # save-graph dump
+dotnet publish src/Sts2Overlay.App/Sts2Overlay.App.csproj -c Release -o publish
+```
+
+Cut a release: bump `VERSION`, merge to master → the Release workflow tags `v<version>` and
+uploads the installer + portable zip. Unrelated merges don't release.

@@ -67,9 +67,15 @@ internal sealed class ClrTypeObject(ClrConnection conn, ClrType type) : IDotNetO
 {
     public string ClassName => type.Name ?? "";
 
+    // C# auto-properties (e.g. `public static NGame Instance { get; }`) are backed by a
+    // compiler-generated field `<Name>k__BackingField`, so try that when the plain name
+    // isn't a field. Same trick the by-name reads need throughout.
+    private ClrStaticField? Static(string field)
+        => type.GetStaticFieldByName(field) ?? type.GetStaticFieldByName($"<{field}>k__BackingField");
+
     public IDotNetObject? GetObject(string field)
     {
-        var sf = type.GetStaticFieldByName(field);
+        var sf = Static(field);
         var dom = conn.Domain;
         if (sf is null || dom is null) return null;
         var obj = sf.ReadObject(dom);
@@ -78,7 +84,7 @@ internal sealed class ClrTypeObject(ClrConnection conn, ClrType type) : IDotNetO
 
     public double? GetNumber(string field)
     {
-        var sf = type.GetStaticFieldByName(field);
+        var sf = Static(field);
         var dom = conn.Domain;
         if (sf is null || dom is null) return null;
         return ClrRead.NumberFromStatic(sf, dom);
@@ -86,14 +92,14 @@ internal sealed class ClrTypeObject(ClrConnection conn, ClrType type) : IDotNetO
 
     public string? GetString(string field)
     {
-        var sf = type.GetStaticFieldByName(field);
+        var sf = Static(field);
         var dom = conn.Domain;
         return sf is null || dom is null ? null : sf.ReadString(dom);
     }
 
     public bool? GetBool(string field)
     {
-        var sf = type.GetStaticFieldByName(field);
+        var sf = Static(field);
         var dom = conn.Domain;
         if (sf is null || dom is null) return null;
         return sf.Read<bool>(dom);
@@ -101,7 +107,7 @@ internal sealed class ClrTypeObject(ClrConnection conn, ClrType type) : IDotNetO
 
     public ulong GetPointer(string field)
     {
-        var sf = type.GetStaticFieldByName(field);
+        var sf = Static(field);
         var dom = conn.Domain;
         return sf is null || dom is null ? 0 : sf.ReadObject(dom).Address;
     }
@@ -113,11 +119,21 @@ internal sealed class ClrInstanceObject(ClrObject obj) : IDotNetObject
     public ClrObject Object => obj;
     public string ClassName => obj.Type?.Name ?? "";
 
+    // Resolve an auto-property to its backing field when the plain name isn't a field.
+    private string Field(string field)
+    {
+        var t = obj.Type;
+        if (t is null) return field;
+        if (t.GetFieldByName(field) is not null) return field;
+        var backing = $"<{field}>k__BackingField";
+        return t.GetFieldByName(backing) is not null ? backing : field;
+    }
+
     public IDotNetObject? GetObject(string field)
     {
         try
         {
-            var child = obj.ReadObjectField(field);
+            var child = obj.ReadObjectField(Field(field));
             return child.IsNull ? null : new ClrInstanceObject(child);
         }
         catch { return null; }
@@ -125,29 +141,30 @@ internal sealed class ClrInstanceObject(ClrObject obj) : IDotNetObject
 
     public double? GetNumber(string field)
     {
-        try { return ClrRead.NumberFromInstance(obj, field); }
+        try { return ClrRead.NumberFromInstance(obj, Field(field)); }
         catch { return null; }
     }
 
     public string? GetString(string field)
     {
-        try { return obj.ReadStringField(field); }
+        try { return obj.ReadStringField(Field(field)); }
         catch { return null; }
     }
 
     public bool? GetBool(string field)
     {
-        try { return obj.ReadField<bool>(field); }
+        try { return obj.ReadField<bool>(Field(field)); }
         catch { return null; }
     }
 
     public ulong GetPointer(string field)
     {
         // A Godot C# wrapper stores its native pointer as an integer (nint) field.
-        try { return obj.ReadField<ulong>(field); }
+        var f = Field(field);
+        try { return obj.ReadField<ulong>(f); }
         catch
         {
-            try { return (ulong)obj.ReadField<long>(field); } catch { return 0; }
+            try { return (ulong)obj.ReadField<long>(f); } catch { return 0; }
         }
     }
 }

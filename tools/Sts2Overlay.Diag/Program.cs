@@ -52,3 +52,31 @@ var game = reader.GetClass(bind.Classes.Game);
 Console.WriteLine(game is null
     ? $"CLASS {bind.Classes.Game}: NOT FOUND (check bind.manifest.json classes.game)"
     : $"CLASS {bind.Classes.Game}: {game.ClassName}");
+if (game is null) return;
+
+// Managed navigation the engine relies on: static Instance → nested fields → native ptr.
+var inst = game.GetObject(bind.Fields["gameInstance"]);
+Console.WriteLine($"  .{bind.Fields["gameInstance"]}: {(inst is null ? "null" : inst.ClassName)}");
+if (inst is null) return;
+
+var nativePtr = inst.GetPointer(bind.Fields["nativePtr"]);
+Console.WriteLine($"  .{bind.Fields["nativePtr"]}: 0x{nativePtr:X}");
+
+var root = inst.GetObject(bind.Fields["rootSceneContainer"]);
+Console.WriteLine($"  .{bind.Fields["rootSceneContainer"]}: {(root is null ? "null" : root.ClassName)}");
+var scene = root?.GetObject(bind.Fields["currentScene"]);
+Console.WriteLine($"  .{bind.Fields["currentScene"]}: {(scene is null ? "null" : scene.ClassName)}");
+
+// GlobalUi lives on the current scene (NRun), not NGame — NRun.Instance.GlobalUi.
+var gui = scene?.GetObject(bind.Fields["globalUi"]);
+Console.WriteLine($"  _currentScene.{bind.Fields["globalUi"]}: {(gui is null ? "null" : gui.ClassName)}");
+var native = scene?.GetPointer(bind.Fields["nativePtr"]) ?? 0;
+Console.WriteLine($"  _currentScene.{bind.Fields["nativePtr"]}: 0x{native:X}  (native Godot node — Stage 1 offset target)");
+
+// Map-open detection is fully managed (no native offsets needed).
+var mapScreen = gui?.GetObject(bind.Fields["mapScreen"]);
+Console.WriteLine($"  GlobalUi.{bind.Fields["mapScreen"]}: {(mapScreen is null ? "null" : mapScreen.ClassName)}");
+var isOpen = mapScreen?.GetBool(bind.Fields["mapIsOpen"]);
+Console.WriteLine($"  MapScreen.{bind.Fields["mapIsOpen"]}: {(isOpen?.ToString() ?? "null")}");
+var mapNative = mapScreen?.GetPointer(bind.Fields["nativePtr"]) ?? 0;
+Console.WriteLine($"  MapScreen.{bind.Fields["nativePtr"]}: 0x{mapNative:X}  (native root for the map-point walk)");

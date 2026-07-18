@@ -21,8 +21,10 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>Sts2Overlay</AssemblyName>
+    <!-- WPF is DPI-aware via app.manifest (PerMonitorV2); WFO0003 is a WinForms-only
+         analyzer that doesn't apply to this WPF-first process. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <RootNamespace>Sts2Overlay.App</RootNamespace>
 
     <!-- Self-contained single-file publish: users install nothing (no .NET runtime). -->
