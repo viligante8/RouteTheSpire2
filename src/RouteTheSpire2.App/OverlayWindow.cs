@@ -47,15 +47,21 @@ public sealed class OverlayWindow : Window
         NativeInterop.ShowWindow(_hwnd, NativeInterop.SW_HIDE); // start hidden; toggled via ShowWindow (never activates)
     }
 
-    /// <summary>Reposition to the game content rect and redraw (call every frame while shown).</summary>
+    /// <summary>Reposition to the game content rect (only when it changed) and redraw.</summary>
     public void Render(Snapshot s, OverlaySettings settings)
     {
         var scale = DipScale();
-        Left = s.X / scale;
-        Top = s.Y / scale;
-        Width = Math.Max(1, s.W / scale);
-        Height = Math.Max(1, s.H / scale);
-        Opacity = settings.Opacity / 100.0;
+        var l = s.X / scale;
+        var t = s.Y / scale;
+        var w = Math.Max(1, s.W / scale);
+        var h = Math.Max(1, s.H / scale);
+        // Avoid a WPF layout pass every frame while scrolling — the window rect is unchanged.
+        if (Math.Abs(Left - l) > 0.5) Left = l;
+        if (Math.Abs(Top - t) > 0.5) Top = t;
+        if (Math.Abs(Width - w) > 0.5) Width = w;
+        if (Math.Abs(Height - h) > 0.5) Height = h;
+        var op = settings.Opacity / 100.0;
+        if (Math.Abs(Opacity - op) > 0.001) Opacity = op;
         _renderer.Update(s, settings);
     }
 

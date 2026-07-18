@@ -199,7 +199,8 @@ using (var engineReader = new GameReader(bind))
     var weightsTmp = Path.Combine(Path.GetTempPath(), "rts2-diag-weights.json");
     var engine = new GameEngine(bind, engineReader, saveRoot, weightsTmp, null, _ => { });
     engine.TryConnect();
-    var snap = engine.Poll();
+    engine.Tick();               // slow path: managed nav + discovery
+    var snap = engine.ReadFrame(); // fast path: window + positions
     Console.WriteLine($"  mapOpen={snap.MapOpen} focused={snap.Focused} zoom={snap.Zoom:0.###} " +
                       $"clipTop={snap.ClipTop:0.#} profile={snap.Profile} nodes={snap.MapNodes.Count} path={snap.MapPath.Count}");
     Console.WriteLine($"  window x={snap.X:0} y={snap.Y:0} w={snap.W:0} h={snap.H:0} (device px={snap.Width:0}x{snap.Height:0})");

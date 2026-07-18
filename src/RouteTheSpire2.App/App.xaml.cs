@@ -21,8 +21,11 @@ public partial class App : Application
     private GameEngine? _engine;
     private OverlaySettings _settings = new();
 
-    private Thread? _pollThread;
+    private Thread? _renderThread;
+    private Thread? _stateThread;
     private volatile bool _running;
+    private volatile bool _framePending;
+    private volatile Snapshot _latest = Snapshot.Empty;
     private int _hideCount;   // focus-gate debounce (hide only after N consecutive hidden frames)
     private int _frame;
 
@@ -61,28 +64,48 @@ public partial class App : Application
         _tray.ExitRequested += () => Dispatcher.Invoke(Shutdown);
 
         _running = true;
-        _pollThread = new Thread(PollLoop) { IsBackground = true, Name = "poll" };
-        _pollThread.Start();
+        _renderThread = new Thread(RenderLoop) { IsBackground = true, Name = "render" };
+        _stateThread = new Thread(StateLoop) { IsBackground = true, Name = "state" };
+        _renderThread.Start();
+        _stateThread.Start();
     }
 
-    // Background thread: poll the engine, marshal each snapshot to the UI thread to render.
-    private void PollLoop()
+    // FAST loop: cheap position re-read, then hand the newest frame to the UI (coalesced, async
+    // — never blocks on rendering). No ClrMD here, so scrolling stays smooth.
+    private void RenderLoop()
+    {
+        while (_running)
+        {
+            try { _latest = _engine!.ReadFrame(); }
+            catch (Exception ex) { Log("read: " + ex.Message); _latest = Snapshot.Empty; }
+
+            if (!_framePending)
+            {
+                _framePending = true;
+                try { Dispatcher.BeginInvoke(RenderPending); }
+                catch { break; } // shutting down
+            }
+            Thread.Sleep(Math.Max(6, _latest.PollMs));
+        }
+    }
+
+    private void RenderPending()
+    {
+        _framePending = false;
+        ApplyFrame(_latest);
+    }
+
+    // SLOW loop: all ClrMD work (managed nav + heap rediscovery) + reconnect. Isolated from the
+    // render loop so a 500ms rediscovery can never stutter the overlay.
+    private void StateLoop()
     {
         var reconnect = 0;
         while (_running)
         {
-            Snapshot snap;
-            try { snap = _engine!.Poll(); }
-            catch (Exception ex) { Log("poll: " + ex.Message); snap = Snapshot.Empty; }
-
-            try { Dispatcher.Invoke(() => ApplyFrame(snap)); }
-            catch (System.Threading.Tasks.TaskCanceledException) { break; } // shutting down
-
-            // Re-attach roughly every 2s (handles the game starting/restarting). Reader access
-            // stays on THIS thread only.
-            if (++reconnect >= 20) { reconnect = 0; try { _engine!.TryConnect(); } catch { } }
-
-            Thread.Sleep(Math.Max(8, snap.PollMs));
+            try { _engine!.Tick(); }
+            catch (Exception ex) { Log("state: " + ex.Message); }
+            if (++reconnect >= 25) { reconnect = 0; try { _engine!.TryConnect(); } catch { } }
+            Thread.Sleep(70);
         }
     }
 
@@ -152,7 +175,8 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _running = false;
-        _pollThread?.Join(500);
+        _renderThread?.Join(500);
+        _stateThread?.Join(500);
         NativeInterop.timeEndPeriod(1);
         _engine?.Dispose();
         _tray?.Dispose();

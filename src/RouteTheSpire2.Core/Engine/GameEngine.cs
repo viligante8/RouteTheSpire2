@@ -35,20 +35,21 @@ public sealed class GameEngine : IDisposable
     private DateTime _weightsMtime;
     private string? _savePath;
 
-    // Three cadences so scroll tracks smoothly and show/hide stays responsive without heavy
-    // ClrMD work on the hot path:
-    //   every tick — raw-memory position re-reads (stable native pointers): smooth tracking.
-    //   ~StateMs   — managed nav: map-open, covered-screen, HUD-clip, MapScreen native ptr.
-    //   ~Rediscover— heap enumeration to refresh the map-point set.
+    // Two independent cadences so scrolling tracks smoothly:
+    //   ReadFrame() — FAST loop (render thread): window + raw-memory position re-reads from the
+    //                 cached (stable) native pointers. NO ClrMD, never blocks. Runs every frame.
+    //   Tick()      — SLOW loop (state thread): managed nav (open/covered/clip/display) + heap
+    //                 rediscovery. All ClrMD lives here so it never stalls the render loop.
+    // Shared state is written by the slow loop and read by the fast loop; scalar/reference reads
+    // are atomic on x64 and a few ms of staleness is invisible.
     private const int RediscoverMs = 500;
-    private const int StateMs = 100;
-    private MapPointCache? _mapCache;
-    private bool _mapOpen;
+    private volatile MapPointCache? _mapCache;
+    private volatile bool _mapOpen;
     private ulong _mapScreenNative;
     private double _clipTop;
     private int _aspectSetting;      // 0 = auto; else AspectRatioSetting enum (1=4:3 2=16:10 3=16:9 4=21:9)
     private bool _fullscreen = true;
-    private DateTime _lastState = DateTime.MinValue;
+    private volatile string _profile = "normal";
 
     public GameEngine(Bind bind, IGameReader reader, string saveRoot, string weightsPath,
         string? gameSettingsPath = null, Action<string>? log = null)
@@ -78,31 +79,20 @@ public sealed class GameEngine : IDisposable
         if (ok)
         {
             _connectedPid = proc.Id;
-            _mapCache = null; _mapOpen = false; _lastState = DateTime.MinValue;
+            _mapCache = null; _mapOpen = false;
             _log($"READER: connected to pid {proc.Id} (managed={_reader.IsConnected})");
         }
         return ok;
     }
 
-    /// <summary>Compute one overlay snapshot.</summary>
-    public Snapshot Poll()
+    /// <summary>
+    /// FAST loop (render thread): window geometry + a cheap raw-memory re-read of the cached
+    /// on-path positions. No ClrMD, so it never blocks — this is what tracks scrolling smoothly.
+    /// </summary>
+    public Snapshot ReadFrame()
     {
-        RefreshPollInterval();
-        var graph = LoadGraph();
-
         var win = SafeWindowInfo();
         if (!win.Exists) return Snapshot.Empty with { PollMs = _pollMs };
-
-        // Managed state (map-open, covered-screen, HUD clip, display settings, MapScreen native
-        // ptr) — refreshed at StateMs so show/hide stays responsive without ClrMD every tick.
-        if (_reader.IsConnected && graph is not null
-            && DateTime.UtcNow - _lastState > TimeSpan.FromMilliseconds(StateMs))
-        {
-            _lastState = DateTime.UtcNow;
-            try { RefreshMapState(); }
-            catch (Exception e) { _log($"state: {e.Message}"); _mapOpen = false; }
-        }
-        if (!_reader.IsConnected) _mapOpen = false;
 
         var wr = win.Rect;
         var contentRes = ScreenGeometry.ContentRes(_aspectSetting, _fullscreen, wr);
@@ -116,37 +106,59 @@ public sealed class GameEngine : IDisposable
             Zoom = zoom <= 0 ? 1 : zoom,
             Focused = win.Active,
             PollMs = _pollMs,
-            Profile = graph?.Profile ?? "normal",
+            Profile = _profile,
             ClipTop = _clipTop,
             MapOpen = false,
         };
 
-        // Map discovery. Heap enumeration throttled to Rediscover; positions re-read every tick
-        // from the cached (stable) native pointers via raw memory — smooth scroll tracking.
+        var cache = _mapCache; // atomic reference read; immutable once created
+        if (_mapOpen && cache is not null && cache.OnPath.Count > 0)
+        {
+            try
+            {
+                var (nodes, path) = MapDiscovery.ReadPositions(_reader, _bind, cache);
+                return baseSnap with { MapOpen = true, MapNodes = nodes, MapPath = path };
+            }
+            catch { /* transient read failure — fall through to save-only snapshot */ }
+        }
+        return baseSnap;
+    }
+
+    /// <summary>
+    /// SLOW loop (state thread): file reads + all ClrMD work — managed nav (open/covered/clip/
+    /// display) and heap rediscovery (throttled). Kept off the render loop so it never stutters
+    /// scrolling. Call ~every 60-80 ms from a dedicated thread.
+    /// </summary>
+    public void Tick()
+    {
+        RefreshPollInterval();
+        var graph = LoadGraph();
+        _profile = graph?.Profile ?? "normal";
+
+        if (!_reader.IsConnected || graph is null) { _mapOpen = false; _mapCache = null; return; }
+
         try
         {
-            if (_mapOpen && _mapScreenNative != 0 && graph is not null)
+            RefreshMapState(); // ClrMD nav
+            if (_mapOpen && _mapScreenNative != 0)
             {
-                if (_mapCache is null || _mapCache.MapScreenNative != _mapScreenNative
-                    || DateTime.UtcNow - _mapCache.At > TimeSpan.FromMilliseconds(RediscoverMs))
+                var cache = _mapCache;
+                if (cache is null || cache.MapScreenNative != _mapScreenNative
+                    || DateTime.UtcNow - cache.At > TimeSpan.FromMilliseconds(RediscoverMs))
                     _mapCache = MapDiscovery.Discover(_reader, _bind, graph, _mapScreenNative);
-
-                if (_mapCache.OnPath.Count > 0)
-                {
-                    var (nodes, path) = MapDiscovery.ReadPositions(_reader, _bind, _mapCache);
-                    return baseSnap with { MapOpen = true, MapNodes = nodes, MapPath = path };
-                }
+            }
+            else
+            {
+                _mapCache = null;
             }
         }
-        catch (ReaderNotCalibratedException) { /* offsets not filled — save-only snapshot */ }
-        catch (Exception e) { _log($"discover: {e.Message}"); }
-
-        return baseSnap;
+        catch (ReaderNotCalibratedException) { /* offsets not filled — save-only */ }
+        catch (Exception e) { _log($"state: {e.Message}"); _mapOpen = false; }
     }
 
     // Managed navigation (by name, patch-resilient): NGame.Instance → _currentScene (NRun) →
     // GlobalUi → { MapScreen.IsOpen + native ptr, covered-screen, TopBar HUD clip } and the
-    // display settings for zoom. Runs at StateMs, not every tick.
+    // display settings for zoom. Called from Tick (state thread), never the render loop.
     private void RefreshMapState()
     {
         _reader.Flush();
