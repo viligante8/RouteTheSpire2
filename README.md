@@ -6,12 +6,13 @@ configurable room-type weights, with two smart-routing features (gold-aware shop
 low-HP defensive reroute). It reads the game's own save file and process memory locally; it
 does **not** modify any game files.
 
-> ⚠️ **Status: mid-migration.** This project is being rebuilt from a Node.js + PowerShell
-> prototype into a single, self-contained **.NET 9 desktop app** with its own memory reader
-> (no third-party dependency), a modern WPF UI, and a CI release pipeline. The .NET solution
-> builds and its routing logic is fully unit-tested; the native memory reader still needs
-> live calibration before the overlay draws in-game. See **[PROGRESS.md](PROGRESS.md)** for
-> exactly what works today and what's left.
+> ⚠️ **Status: pre-release.** This is a single, self-contained **.NET 9 desktop app** with its
+> own memory reader (no third-party dependency), a modern WPF UI, and a CI release pipeline.
+> The solution builds, the routing logic is fully unit-tested, and the managed (ClrMD) reader
+> is verified against the live game; the **native Godot geometry offsets still need calibration
+> before the overlay draws on-screen**. See **[PROGRESS.md](PROGRESS.md)** for exactly what
+> works today and what's left. (The original Node.js + PowerShell prototype has been removed
+> from this branch — its behavior is preserved by the ported unit tests and golden fixtures.)
 
 _Unofficial fan project — not affiliated with or endorsed by Mega Crit._
 
@@ -86,10 +87,3 @@ dotnet publish src/Sts2Overlay.App/Sts2Overlay.App.csproj -c Release -o publish
 Cutting a release is a one-line change: bump the **`VERSION`** file in a PR. On merge to
 master, CI builds the installer + portable zip and publishes a tagged GitHub Release
 (installer / standalone / source). Merges that don't change `VERSION` don't create a release.
-
-## Legacy prototype
-
-The original Node.js engine (`overlay.mjs`) + PowerShell tray (`render.ps1`) is still in the
-repo during migration and remains the reference for behavior parity. It depends on the
-proprietary Untapped/HearthSim native modules and is **not distributable** — it will be removed
-once the .NET reader reaches parity (see PROGRESS.md, Stage 8).

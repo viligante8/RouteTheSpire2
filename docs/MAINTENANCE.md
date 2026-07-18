@@ -48,8 +48,7 @@ positions. After filling them, **gate against the golden fixtures** (below) befo
 `harness/golden/` holds snapshots captured from the known-good stack (noise floor 0). Any
 reader change must reproduce them: discrete fields exact, positions within float-eps. The
 pure routing/parsing logic is separately pinned by `dotnet test`
-(`tests/Sts2Overlay.Core.Tests`, 28 cases mirroring `harness/test-routing.mjs`). Never delete
-the legacy Node/PowerShell stack until the live reader passes this gate.
+(`tests/Sts2Overlay.Core.Tests`, 28 cases ported from the original Node routing oracle).
 
 ## Save file location & format
 

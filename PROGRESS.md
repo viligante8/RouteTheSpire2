@@ -6,12 +6,14 @@ Untapped dependency), a modern WPF UI, resilience to game patches, and a CI pipe
 builds an installer and cuts GitHub Releases. Full design rationale in
 `the rewrite plan (untracked)`.
 
-Branch: **`dotnet-rewrite`**. The old Node+PowerShell stack is still present and untouched —
-it is deleted only once the .NET reader reaches parity (Stage 8).
+Branch: **`dotnet-rewrite`** — **do not merge to main until the native reader is calibrated and
+the overlay is verified drawing in-game.** The old Node+PowerShell stack (and the proprietary
+`vendor/` binaries) has been **removed on this branch** for a clean merge; its behavior is
+preserved by the ported unit tests and the retained `harness/golden/` fixtures.
 
 ## Why
 
-The Node/PowerShell overlay works, but it cannot be distributed: every memory read goes
+The original Node/PowerShell overlay worked, but couldn't be distributed: every memory read went
 through HearthSim's proprietary, `UNLICENSED` `untapped-scry.node` (see `vendor/NOTICE.md`),
 and it also requires Node on PATH and hardcodes the author's Steam ID. The rewrite makes the
 build legally shippable (own ClrMD-based reader), zero-external-dependency (self-contained
@@ -43,12 +45,12 @@ a `Snapshot` that the WPF `OverlayWindow`/`OverlayRenderer` draws directly.
 | **1a** | **Clean-room reader — managed (ClrMD) half** | ✅ **Verified live** (see below) |
 | **1b** | **Clean-room reader — native Godot offsets** | 🚧 **The remaining gating item** |
 | 4 | Resilience: version auto-detect, manifest self-update, `/dump` port | 🚧 Manifest + self-diagnosis scaffolded; auto-detect/self-update pending |
-| 8 | Delete Node/PowerShell/`vendor/` | ⬜ Not started (blocked on Stage 1 parity) |
+| 8 | Delete Node/PowerShell/`vendor/` | ✅ Done — removed on this branch (golden fixtures kept) |
 
 ## What works today
 
 - **All pure logic is ported and unit-tested** to behave identically to the Node engine
-  (`RoutingTests` mirrors `harness/test-routing.mjs` case-for-case; plus config/save/geometry).
+  (`RoutingTests` mirrors the original Node routing oracle case-for-case; plus config/save/geometry).
 - The app **builds, publishes to a single self-contained exe, and runs the tray + poll loop**.
 - With no game running (or an uncalibrated reader) it **degrades cleanly**: resolves the
   active run's optimal path from the save file, but draws nothing (needs on-screen positions).
