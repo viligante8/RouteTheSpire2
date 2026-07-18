@@ -22,11 +22,11 @@ single-file), maintainable (WPF/MVVM), and patch-resilient (externalized binding
 ## Architecture
 
 ```
-Sts2Overlay.sln  (net9.0-windows)
-├─ src/Sts2Overlay.Core   — no UI: reader seam, engine, routing, save parsing, config, BIND
-├─ src/Sts2Overlay.App    — WPF overlay + WinForms tray + settings; single-file WinExe
-├─ tests/Sts2Overlay.Core.Tests — 28 tests, the no-regression gate
-└─ tools/Sts2Overlay.Diag — offline save-graph dump + live reader probe (harness entry)
+RouteTheSpire2.sln  (net9.0-windows)
+├─ src/RouteTheSpire2.Core   — no UI: reader seam, engine, routing, save parsing, config, BIND
+├─ src/RouteTheSpire2.App    — WPF overlay + WinForms tray + settings; single-file WinExe
+├─ tests/RouteTheSpire2.Core.Tests — 28 tests, the no-regression gate
+└─ tools/RouteTheSpire2.Diag — offline save-graph dump + live reader probe (harness entry)
 ```
 
 The old three-process HTTP design collapses into one process: `GameEngine.Poll()` produces
@@ -54,11 +54,11 @@ a `Snapshot` that the WPF `OverlayWindow`/`OverlayRenderer` draws directly.
 - The app **builds, publishes to a single self-contained exe, and runs the tray + poll loop**.
 - With no game running (or an uncalibrated reader) it **degrades cleanly**: resolves the
   active run's optimal path from the save file, but draws nothing (needs on-screen positions).
-- `Sts2Overlay.Diag` prints the resolved save graph offline — useful with the game closed.
+- `RouteTheSpire2.Diag` prints the resolved save graph offline — useful with the game closed.
 
 ## Live-verified: the managed reader works (Stage 1a) ✅
 
-Run against a live game on the map (`Sts2Overlay.Diag`), the clean-room ClrMD reader attached
+Run against a live game on the map (`RouteTheSpire2.Diag`), the clean-room ClrMD reader attached
 to the CoreCLR process and resolved the **entire managed navigation path by name** — no
 HearthSim code, no hardcoded addresses:
 
@@ -80,7 +80,7 @@ real game. Map-open / covered-screen / run-state detection need **no** native of
 
 ## Stage 1b progress — native offsets partially calibrated LIVE ✅🚧
 
-The calibration method is **proven and working** (`Sts2Overlay.Diag`, game on the map): reach
+The calibration method is **proven and working** (`RouteTheSpire2.Diag`, game on the map): reach
 map-point wrappers via the ClrMD **managed heap** (`EnumerateManaged`, found exactly **61**
 `NNormalMapPoint` objects — matches save + golden), read each one's native `Control` pointer,
 and scan its memory anchored on the known **56×56** map-point size (from golden).
@@ -91,7 +91,7 @@ Found and **written into `bind.manifest.json` → godotOffsets["4.5.1"].control*
 - `sizeX = 0x4C0 (1216)`, `sizeY = 0x4C4 (1220)` — constant 56×56. It's a contiguous Godot
   `Rect2 { position, size }`.
 
-Still to find (same technique; the spike code in `Sts2Overlay.Diag` is the harness):
+Still to find (same technique; the spike code in `RouteTheSpire2.Diag` is the harness):
 - **`control.visible`** — a bool (all map points stay visible even off-screen).
 - **`node.parent`** — shortlisted to a few constant heap-pointer offsets across points;
   `+0x128` points to a full-screen (1920×1080) `Control` ancestor. Disambiguate the *immediate*
@@ -114,7 +114,7 @@ engine yields a save-only snapshot. To finish:
    engineering `untapped-scry.node`). Fill them into `godotOffsets["4.5.1"]`.
 2. Also resolve the native→managed bridge (`GodotNode.GetDotNetObject`, port of
    `getDotNetCoreObject`) via the CoreCLR binding.
-3. **Gate against `harness/golden/`** using the differential harness: `Sts2Overlay.Diag`'s
+3. **Gate against `harness/golden/`** using the differential harness: `RouteTheSpire2.Diag`'s
    live output must match the golden snapshots (exact on discrete fields, float-eps on
    positions). This is the GO/NO-GO — do not delete the old stack until it passes.
 
@@ -132,10 +132,10 @@ wires into `GameEngine.Poll` where the `// MapDiscovery.Build(...)` placeholder 
 ## How to work on it
 
 ```bash
-dotnet build Sts2Overlay.sln -c Release
-dotnet test tests/Sts2Overlay.Core.Tests/Sts2Overlay.Core.Tests.csproj   # 28 green
-dotnet run --project tools/Sts2Overlay.Diag                              # save-graph dump
-dotnet publish src/Sts2Overlay.App/Sts2Overlay.App.csproj -c Release -o publish
+dotnet build RouteTheSpire2.sln -c Release
+dotnet test tests/RouteTheSpire2.Core.Tests/RouteTheSpire2.Core.Tests.csproj   # 28 green
+dotnet run --project tools/RouteTheSpire2.Diag                              # save-graph dump
+dotnet publish src/RouteTheSpire2.App/RouteTheSpire2.App.csproj -c Release -o publish
 ```
 
 Cut a release: bump `VERSION`, merge to master → the Release workflow tags `v<version>` and

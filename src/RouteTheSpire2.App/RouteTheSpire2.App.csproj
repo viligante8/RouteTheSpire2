@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\RouteTheSpire2.Core\RouteTheSpire2.Core.csproj" />
+  </ItemGroup>
+
+  <!-- WPF + WinForms both bring implicit global usings that collide (Application, Color,
+       Point, Brushes…). Drop the WinForms/Drawing globals; the few files that need them
+       import System.Drawing / System.Windows.Forms explicitly. -->
+  <ItemGroup>
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>RouteTheSpire2</AssemblyName>
+    <!-- WPF is DPI-aware via app.manifest (PerMonitorV2); WFO0003 is a WinForms-only
+         analyzer that doesn't apply to this WPF-first process. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <RootNamespace>RouteTheSpire2.App</RootNamespace>
+
+    <!-- Self-contained single-file publish: users install nothing (no .NET runtime). -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- Trimming is unsafe with WPF + ClrMD reflection. -->
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+
+</Project>

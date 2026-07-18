@@ -1,8 +1,8 @@
 # Fixing the overlay after a Slay the Spire 2 update
 
 Almost everything a game patch can break lives in **one data file**:
-[`src/Sts2Overlay.Core/bind.manifest.json`](../src/Sts2Overlay.Core/bind.manifest.json).
-It's shipped next to the installed `Sts2Overlay.exe`, so a fix can be a JSON edit — no
+[`src/RouteTheSpire2.Core/bind.manifest.json`](../src/RouteTheSpire2.Core/bind.manifest.json).
+It's shipped next to the installed `RouteTheSpire2.exe`, so a fix can be a JSON edit — no
 rebuild required (and a hotfix can be pushed to users without a new installer).
 
 > **Best reference for the game's current internals:** a full **decompiled C# source tree** of
@@ -17,7 +17,7 @@ rebuild required (and a hotfix can be pushed to users without a new installer).
 Run the diagnostic (works with the game closed for the save graph; attach live for the reader):
 
 ```bash
-dotnet run --project tools/Sts2Overlay.Diag
+dotnet run --project tools/RouteTheSpire2.Diag
 ```
 
 It prints the bound versions, whether the native offsets are calibrated, the resolved save
@@ -48,7 +48,7 @@ positions. After filling them, **gate against the golden fixtures** (below) befo
 `harness/golden/` holds snapshots captured from the known-good stack (noise floor 0). Any
 reader change must reproduce them: discrete fields exact, positions within float-eps. The
 pure routing/parsing logic is separately pinned by `dotnet test`
-(`tests/Sts2Overlay.Core.Tests`, 28 cases ported from the original Node routing oracle).
+(`tests/RouteTheSpire2.Core.Tests`, 28 cases ported from the original Node routing oracle).
 
 ## Save file location & format
 

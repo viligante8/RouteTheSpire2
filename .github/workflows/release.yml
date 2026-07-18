@@ -42,11 +42,11 @@ jobs:
 
       - name: Test
         if: steps.check.outputs.exists == 'false'
-        run: dotnet test tests/Sts2Overlay.Core.Tests/Sts2Overlay.Core.Tests.csproj -c Release
+        run: dotnet test tests/RouteTheSpire2.Core.Tests/RouteTheSpire2.Core.Tests.csproj -c Release
 
       - name: Publish self-contained single-file
         if: steps.check.outputs.exists == 'false'
-        run: dotnet publish src/Sts2Overlay.App/Sts2Overlay.App.csproj -c Release -o "${{ github.workspace }}\publish"
+        run: dotnet publish src/RouteTheSpire2.App/RouteTheSpire2.App.csproj -c Release -o "${{ github.workspace }}\publish"
 
       - name: Portable zip
         if: steps.check.outputs.exists == 'false'
@@ -54,7 +54,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\artifacts" | Out-Null
           Compress-Archive -Path "${{ github.workspace }}\publish\*" `
-            -DestinationPath "${{ github.workspace }}\artifacts\Sts2Overlay-portable-${{ steps.ver.outputs.version }}.zip" -Force
+            -DestinationPath "${{ github.workspace }}\artifacts\RouteTheSpire2-portable-${{ steps.ver.outputs.version }}.zip" -Force
 
       - name: Build installer (Inno Setup)
         if: steps.check.outputs.exists == 'false'
@@ -62,15 +62,15 @@ jobs:
         run: |
           choco install innosetup --no-progress -y
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DPublishDir=${{ github.workspace }}\publish" "installer\sts2-overlay.iss"
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DPublishDir=${{ github.workspace }}\publish" "installer\routethespire2.iss"
 
       - name: Create GitHub Release (tags v${{ steps.ver.outputs.version }})
         if: steps.check.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: STS2 Path Overlay v${{ steps.ver.outputs.version }}
+          name: RouteTheSpire2 v${{ steps.ver.outputs.version }}
           generate_release_notes: true
           files: |
-            artifacts/Sts2Overlay-Setup-${{ steps.ver.outputs.version }}.exe
-            artifacts/Sts2Overlay-portable-${{ steps.ver.outputs.version }}.zip
+            artifacts/RouteTheSpire2-Setup-${{ steps.ver.outputs.version }}.exe
+            artifacts/RouteTheSpire2-portable-${{ steps.ver.outputs.version }}.zip

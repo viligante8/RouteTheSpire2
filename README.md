@@ -1,4 +1,4 @@
-# STS2 Path Overlay
+# RouteTheSpire2
 
 A transparent, click-through in-game overlay for **Slay the Spire 2** that draws the
 **optimal route** through each act's map — gold circles + a connecting line — computed from
@@ -19,8 +19,8 @@ _Unofficial fan project — not affiliated with or endorsed by Mega Crit._
 ## Install (once released)
 
 1. Go to the repo's **Releases** page.
-2. Download **`Sts2Overlay-Setup-x.y.z.exe`** (easy installer) or the **portable zip**
-   (`Sts2Overlay-portable-x.y.z.zip`, no install — just unzip and run `Sts2Overlay.exe`).
+2. Download **`RouteTheSpire2-Setup-x.y.z.exe`** (easy installer) or the **portable zip**
+   (`RouteTheSpire2-portable-x.y.z.zip`, no install — just unzip and run `RouteTheSpire2.exe`).
 3. Run it. A gold-circle icon appears in the system tray. Nothing else to install — no Node,
    no .NET, no Untapped Companion.
 
@@ -53,7 +53,7 @@ Slay the Spire 2 (Godot 4 + .NET CoreCLR)
         │  process-memory reads (ClrMD for managed objects;
         │  raw ReadProcessMemory for native Godot Control/Node)
         ▼
-Sts2Overlay.Core  ── engine ──▶ Snapshot ──▶ Sts2Overlay.App (WPF)
+RouteTheSpire2.Core  ── engine ──▶ Snapshot ──▶ RouteTheSpire2.App (WPF)
    • save file → optimal path (DAG max-sum DP)   • transparent, click-through overlay
    • window/focus, map-point screen positions     • system-tray app + settings
    • HUD clip rect, covered-screen detection      • draws path/circles/letters (zoom-synced)
@@ -68,10 +68,10 @@ stay glued to the map while scrolling.
 ## Build from source
 
 ```bash
-dotnet build Sts2Overlay.sln -c Release
-dotnet test tests/Sts2Overlay.Core.Tests/Sts2Overlay.Core.Tests.csproj   # 28 tests
-dotnet run  --project tools/Sts2Overlay.Diag                             # offline save-graph dump
-dotnet publish src/Sts2Overlay.App/Sts2Overlay.App.csproj -c Release -o publish
+dotnet build RouteTheSpire2.sln -c Release
+dotnet test tests/RouteTheSpire2.Core.Tests/RouteTheSpire2.Core.Tests.csproj   # 28 tests
+dotnet run  --project tools/RouteTheSpire2.Diag                             # offline save-graph dump
+dotnet publish src/RouteTheSpire2.App/RouteTheSpire2.App.csproj -c Release -o publish
 ```
 
 - **[PROGRESS.md](PROGRESS.md)** — migration status, architecture, and the remaining work.
