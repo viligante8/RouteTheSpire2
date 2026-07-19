@@ -6,12 +6,14 @@ Untapped dependency), a modern WPF UI, resilience to game patches, and a CI pipe
 builds an installer and cuts GitHub Releases. Full design rationale in
 `the rewrite plan (untracked)`.
 
-Branch: **`dotnet-rewrite`** (pushed to `github.com/viligante8/RouteTheSpire2`, history scrubbed
-of the proprietary binaries). The clean-room reader is now **fully calibrated and verified live
-end-to-end** — the last step before merge is a human **visual** confirmation that the WPF
-overlay draws correctly in-game. The old Node+PowerShell stack (and the proprietary `vendor/`
-binaries) has been **removed on this branch**; behavior is preserved by the ported unit tests
-and the retained `harness/golden/` fixtures.
+**SHIPPED 2026-07-18: `v0.1.0` released.** `dotnet-rewrite` was merged as **`main`** (now the
+repo default branch on `github.com/viligante8/RouteTheSpire2`, history scrubbed of the
+proprietary binaries), and the Release workflow's first run went green end-to-end: installer
+(`RouteTheSpire2-Setup-0.1.0.exe`) + portable zip + source are on the Releases page. In-game
+verification passed (path draws + tracks while scrolling, header clip, deck-screen hide,
+PATH button, fly-out settings drawer). The old Node+PowerShell stack (and the proprietary
+`vendor/` binaries) is gone; behavior is preserved by the ported unit tests and the retained
+`harness/golden/` fixtures.
 
 ## Why
 
@@ -121,20 +123,19 @@ stutters the overlay), **DPI scaling** in the renderer + accurate zoom from the 
 SettingsSave, and the **floating PATH button** with focus-gate debounce, topmost re-assert,
 and game-restart reconnect.
 
-### What's left before merge
+### Post-release polish done (2026-07-18, after the in-game re-test)
 
-- **Human visual re-test** in-game (map open): path aligns + tracks while scrolling, hides on
-  deck/other screens, doesn't spill over the header, PATH button appears, colour flips on
-  low HP. Data pipeline is verified; pixels can't be checked headless.
-- Then: bump `VERSION`, let CI cut the first release, and merge to `main`.
+- Scroll lag: engine split into a fast render loop (raw position re-reads, no ClrMD) and a
+  slow state loop (ClrMD nav + heap rediscovery) on separate threads.
+- HUD clip: measured from TopBar's managed child controls (Hp/Gold/Deck/Pause/Potions
+  summed to root) — NTopBar itself is a full-screen container so its own rect is useless.
+- Settings: original fly-out drawer design restored (slide-in animation, cards, pill
+  toggles, color swatches with picker); topmost + overlay re-assert suppressed while open.
 
-## Also pending (non-blocking)
+## Pending (non-blocking)
 
-- WPF overlay runtime tuning against the live game (DPI scaling of the game rect, transparency
-  behavior over fullscreen, z-order re-assert, the floating "PATH" button — not yet ported).
-- Settings window is functional but not yet visually matched to the old slide-in `settings.xaml`.
 - Version auto-detect + optional remote manifest self-update (Stage 4).
-- First real CI run (push a `VERSION` bump to master once Stage 1 lands).
+- Exclude `.pdb` files from the portable zip (harmless, ~cosmetic).
 
 ## How to work on it
 
