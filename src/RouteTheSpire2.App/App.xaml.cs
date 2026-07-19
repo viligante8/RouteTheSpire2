@@ -129,7 +129,9 @@ public partial class App : Application
         {
             _overlay.Render(snap, _settings);
             _overlay.SetShown(true);
-            if (_frame % 15 == 0) _overlay.ReassertTopmost(); // survive the game re-asserting topmost
+            // Survive the game re-asserting topmost — but not while our settings window is open,
+            // or we'd push the overlay above it.
+            if (_frame % 15 == 0 && _settingsWindow is not { IsVisible: true }) _overlay.ReassertTopmost();
 
             // PATH button at the right edge, unless our own settings dialog is focused.
             if (!dlgFocused && snap.MapOpen && snap.Focused)

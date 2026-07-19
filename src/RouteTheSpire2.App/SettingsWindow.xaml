@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="RouteTheSpire2 — Settings"
         Width="380" SizeToContent="Height" MaxHeight="900"
-        WindowStyle="SingleBorderWindow" ResizeMode="NoResize"
+        WindowStyle="SingleBorderWindow" ResizeMode="NoResize" Topmost="True"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="True"
         Background="#1E1E28" Foreground="#EEE" FontFamily="Segoe UI" FontSize="12">
     <Window.Resources>
