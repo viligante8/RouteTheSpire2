@@ -77,8 +77,6 @@ dotnet publish src/RouteTheSpire2.App/RouteTheSpire2.App.csproj -c Release -o pu
 - **[PROGRESS.md](PROGRESS.md)** — migration status, architecture, and the remaining work.
 - **[docs/MAINTENANCE.md](docs/MAINTENANCE.md)** — fixing the overlay after a Slay the Spire 2
   game patch (it's almost always a one-line edit to `bind.manifest.json`).
-- **[the rewrite plan (untracked)](the rewrite plan (untracked))** — the
-  full design/plan for the rewrite.
 - Third-party components: **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**. Licensed MIT
   (**[LICENSE](LICENSE)**).
 

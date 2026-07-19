@@ -3,8 +3,7 @@
 Tracks the migration of this overlay from **Node.js engine + PowerShell renderer** to a
 single **self-contained .NET 9 desktop app** with its own memory reader (no HearthSim /
 Untapped dependency), a modern WPF UI, resilience to game patches, and a CI pipeline that
-builds an installer and cuts GitHub Releases. Full design rationale in
-`the rewrite plan (untracked)`.
+builds an installer and cuts GitHub Releases.
 
 **SHIPPED 2026-07-18: `v0.1.0` released.** `dotnet-rewrite` was merged as **`main`** (now the
 repo default branch on `github.com/viligante8/RouteTheSpire2`, history scrubbed of the

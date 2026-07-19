@@ -3,7 +3,7 @@ using System.IO;
 namespace RouteTheSpire2.App;
 
 /// <summary>
-/// Per-user, machine-independent paths — replaces the hardcoded Steam ID / sts2overlay
+/// Per-user, machine-independent paths — replaces the hardcoded Steam ID and
 /// temp paths from the old scripts. Config + logs live under
 /// <c>%LOCALAPPDATA%\RouteTheSpire2\</c>; the game's save root is auto-detected under
 /// <c>%APPDATA%\SlayTheSpire2\steam</c> (the freshest current_run.save wins, so the
