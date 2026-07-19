@@ -146,5 +146,16 @@ public sealed class Bind
             "_mapPoint", "MapPoint", "_model", "Model", "_data", "_saveData",
         },
         ColRowPairs = new() { new() { "col", "row" }, new() { "Col", "Row" }, new() { "_col", "_row" } },
+        // Calibrated live against build 23811903 / Godot 4.5.1 — kept in sync with the shipped
+        // bind.manifest.json so the single exe works with no files beside it; an external
+        // manifest (if present) overrides this for post-patch hotfixes.
+        GodotOffsets = new()
+        {
+            ["4.5.1"] = new GodotOffsets
+            {
+                Control = new ControlOffsets { PositionX = 1208, PositionY = 1212, SizeX = 1216, SizeY = 1220 },
+                Node = new NodeOffsets { Parent = 296 },
+            },
+        },
     };
 }

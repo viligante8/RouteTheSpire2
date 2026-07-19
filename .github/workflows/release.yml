@@ -48,12 +48,14 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         run: dotnet publish src/RouteTheSpire2.App/RouteTheSpire2.App.csproj -c Release -o "${{ github.workspace }}\publish"
 
-      - name: Portable zip
+      # Exe only: bind.manifest.json is compiled in; an external copy beside the exe
+      # is an optional post-patch override.
+      - name: Portable zip (exe only)
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\artifacts" | Out-Null
-          Compress-Archive -Path "${{ github.workspace }}\publish\*" `
+          Compress-Archive -Path "${{ github.workspace }}\publish\RouteTheSpire2.exe" `
             -DestinationPath "${{ github.workspace }}\artifacts\RouteTheSpire2-portable-${{ steps.ver.outputs.version }}.zip" -Force
 
       - name: Build installer (Inno Setup)
