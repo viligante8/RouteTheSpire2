@@ -21,6 +21,9 @@ public partial class SettingsWindow : Window
     /// <summary>Raised after a successful Save so the app can persist + refresh.</summary>
     public event Action? Saved;
 
+    private string _pathHex = "#FFC828";
+    private string _defHex = "#FF5050";
+
     public SettingsWindow(OverlaySettings settings)
     {
         InitializeComponent();
@@ -28,9 +31,44 @@ public partial class SettingsWindow : Window
         _cfg = LoadWeights();
         Populate(_settings, _cfg);
 
+        // Fly-out drawer: flush to the right edge of the work area, full height cap.
+        var wa = SystemParameters.WorkArea;
+        MaxHeight = wa.Height;
+        Top = wa.Top;
+        Left = wa.Right - Width;
+
         BtnSave.Click += (_, _) => OnSave();
         BtnCancel.Click += (_, _) => Close();
+        BtnClose.Click += (_, _) => Close();
         BtnReset.Click += (_, _) => Populate(new OverlaySettings(), RoutingConfig.Defaults());
+        SwPath.Click += (_, _) => PickColor(ref _pathHex, SwPath);
+        SwDef.Click += (_, _) => PickColor(ref _defHex, SwDef);
+    }
+
+    /// <summary>Color swatch click → WinForms ColorDialog (WPF has no built-in picker).</summary>
+    private static void PickColor(ref string hex, Button swatch)
+    {
+        using var dlg = new System.Windows.Forms.ColorDialog { FullOpen = true };
+        try
+        {
+            var h = hex.TrimStart('#');
+            dlg.Color = System.Drawing.Color.FromArgb(
+                Convert.ToByte(h.Substring(0, 2), 16), Convert.ToByte(h.Substring(2, 2), 16), Convert.ToByte(h.Substring(4, 2), 16));
+        }
+        catch { /* keep dialog default */ }
+        if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+        hex = $"#{dlg.Color.R:X2}{dlg.Color.G:X2}{dlg.Color.B:X2}";
+        SetSwatch(swatch, hex);
+    }
+
+    private static void SetSwatch(Button swatch, string hex)
+    {
+        try
+        {
+            swatch.Background = new System.Windows.Media.SolidColorBrush(
+                (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex));
+        }
+        catch { swatch.Background = System.Windows.Media.Brushes.Gray; }
     }
 
     private static RoutingConfig LoadWeights()
@@ -42,8 +80,10 @@ public partial class SettingsWindow : Window
     private void Populate(OverlaySettings s, RoutingConfig c)
     {
         ChkEnabled.IsChecked = s.Enabled;
-        TxtPathColor.Text = s.PathColor;
-        TxtDefColor.Text = s.DefensiveColor;
+        _pathHex = s.PathColor;
+        _defHex = s.DefensiveColor;
+        SetSwatch(SwPath, _pathHex);
+        SetSwatch(SwDef, _defHex);
         TxtLineWidth.Text = s.LineWidth.ToString();
         TxtCircle.Text = s.CircleScale.ToString();
         TxtOpacity.Text = s.Opacity.ToString();
@@ -76,8 +116,8 @@ public partial class SettingsWindow : Window
     {
         // Appearance -> settings.json (via the shared model)
         _settings.Enabled = ChkEnabled.IsChecked == true;
-        _settings.PathColor = TxtPathColor.Text.Trim();
-        _settings.DefensiveColor = TxtDefColor.Text.Trim();
+        _settings.PathColor = _pathHex;
+        _settings.DefensiveColor = _defHex;
         _settings.LineWidth = PInt(TxtLineWidth.Text, 1, 10, 3);
         _settings.CircleScale = PInt(TxtCircle.Text, 50, 200, 100);
         _settings.Opacity = PInt(TxtOpacity.Text, 20, 100, 100);
