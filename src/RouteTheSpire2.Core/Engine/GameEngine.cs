@@ -191,23 +191,35 @@ public sealed class GameEngine : IDisposable
     // The TopBar container spans the whole screen, so its own height isn't the bar height; we
     // clamp to a sane HUD range and never let a bogus value clip the whole overlay away.
     private const double MaxHudClip = 240; // logical px; a header bar is well under this
+    private static readonly string[] TopBarChildKeys = ["topBarHp", "topBarGold", "topBarDeck", "topBarPause", "topBarPotions"];
     private double ClipTopFromTopBar(IDotNetObject gui)
     {
         var off = _bind.OffsetsForCurrentVersion();
         if (off is null || !off.IsCalibrated) return 0;
-        var ptr = gui.GetObject(F("topBar"))?.GetPointer(F("nativePtr")) ?? 0;
-        if (ptr == 0) return 0;
+        var topBar = gui.GetObject(F("topBar"));
+        if (topBar is null) return 0;
+
+        // NTopBar itself is a full-screen container, so its own rect is useless as a clip.
+        // Instead, the bar's visual bottom = the lowest bottom edge among its managed child
+        // controls (HP, gold, deck/pause buttons, potions), each summed to root.
         int posY = off.Control.PositionY!.Value, sizeY = off.Control.SizeY!.Value, parent = off.Node.Parent!.Value;
-        double y = 0;
-        ulong cur = ptr;
-        var seen = new HashSet<ulong>();
-        for (var d = 0; cur != 0 && d < 32 && seen.Add(cur); d++)
+        double best = 0;
+        foreach (var key in TopBarChildKeys)
         {
-            y += ReadF32(cur + (ulong)posY);
-            cur = ReadPtr(cur + (ulong)parent);
+            var ptr = topBar.GetObject(F(key))?.GetPointer(F("nativePtr")) ?? 0;
+            if (ptr == 0) continue;
+            double y = 0;
+            ulong cur = ptr;
+            var seen = new HashSet<ulong>();
+            for (var d = 0; cur != 0 && d < 32 && seen.Add(cur); d++)
+            {
+                y += ReadF32(cur + (ulong)posY);
+                cur = ReadPtr(cur + (ulong)parent);
+            }
+            var bottom = y + ReadF32(ptr + (ulong)sizeY);
+            if (bottom > best && bottom <= MaxHudClip) best = bottom; // ignore bogus (full-screen) values
         }
-        var bottom = y + ReadF32(ptr + (ulong)sizeY);
-        return bottom > 0 && bottom <= MaxHudClip ? bottom : 0; // ignore bogus (full-screen) values
+        return best;
     }
 
     // Read the game's display settings (SettingsSave) for accurate content-res/zoom; auto on failure.

@@ -132,6 +132,8 @@ public sealed class Bind
             ["gameInstance"] = "Instance", ["nativePtr"] = "NativePtr",
             ["rootSceneContainer"] = "RootSceneContainer", ["currentScene"] = "_currentScene",
             ["globalUi"] = "GlobalUi", ["topBar"] = "TopBar", ["mapScreen"] = "MapScreen", ["mapIsOpen"] = "IsOpen",
+            ["topBarHp"] = "Hp", ["topBarGold"] = "Gold", ["topBarDeck"] = "Deck",
+            ["topBarPause"] = "Pause", ["topBarPotions"] = "PotionContainer",
             ["capstoneContainer"] = "CapstoneContainer", ["currentCapstone"] = "CurrentCapstoneScreen",
             ["submenuStack"] = "SubmenuStack", ["submenuInner"] = "Stack",
             ["submenuList"] = "_submenus", ["listSize"] = "_size",
