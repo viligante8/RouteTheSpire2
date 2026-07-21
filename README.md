@@ -6,13 +6,7 @@ configurable room-type weights, with two smart-routing features (gold-aware shop
 low-HP defensive reroute). It reads the game's own save file and process memory locally; it
 does **not** modify any game files.
 
-> ⚠️ **Status: pre-release.** This is a single, self-contained **.NET 9 desktop app** with its
-> own memory reader (no third-party dependency), a modern WPF UI, and a CI release pipeline.
-> The solution builds, the routing logic is fully unit-tested, and the managed (ClrMD) reader
-> is verified against the live game; the **native Godot geometry offsets still need calibration
-> before the overlay draws on-screen**. See **[PROGRESS.md](PROGRESS.md)** for exactly what
-> works today and what's left. (The original Node.js + PowerShell prototype has been removed
-> from this branch — its behavior is preserved by the ported unit tests and golden fixtures.)
+![RouteTheSpire2 overlay screenshot](docs/screenshot_1.png)
 
 _Unofficial fan project — not affiliated with or endorsed by Mega Crit._
 
