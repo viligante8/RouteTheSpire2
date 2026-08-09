@@ -18,6 +18,7 @@ public partial class App : Application
     private OverlayWindow? _overlay;
     private PathButton? _pathButton;
     private SettingsWindow? _settingsWindow;
+    private AboutWindow? _aboutWindow;
     private GameEngine? _engine;
     private OverlaySettings _settings = new();
 
@@ -61,6 +62,7 @@ public partial class App : Application
         _tray.SettingsRequested += ShowSettings;
         _tray.EnabledToggled += en => { _settings.Enabled = en; _settings.Save(); };
         _tray.DumpRequested += () => Log("DUMP requested — run tools/RouteTheSpire2.Diag for the scene dump");
+        _tray.AboutRequested += ShowAbout;
         _tray.ExitRequested += () => Dispatcher.Invoke(Shutdown);
 
         _running = true;
@@ -68,6 +70,16 @@ public partial class App : Application
         _stateThread = new Thread(StateLoop) { IsBackground = true, Name = "state" };
         _renderThread.Start();
         _stateThread.Start();
+
+        _ = CheckForUpdateAsync();
+    }
+
+    // Runs once per launch (throttled internally to every 12h) after a short delay so
+    // it never competes with the overlay's first frames. Silent no-op on any failure.
+    private async Task CheckForUpdateAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(15));
+        await Updater.CheckAndApplyAsync(Log, (title, text) => Dispatcher.Invoke(() => _tray?.ShowBalloonTip(title, text)));
     }
 
     // FAST loop: cheap position re-read, then hand the newest frame to the UI (coalesced, async
@@ -165,6 +177,22 @@ public partial class App : Application
             _settingsWindow.Closed += (_, _) => _settingsWindow = null;
             _settingsWindow.Show();
             _settingsWindow.Activate();
+        });
+    }
+
+    private void ShowAbout()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_aboutWindow is { IsVisible: true })
+            {
+                _aboutWindow.Activate();
+                return;
+            }
+            _aboutWindow = new AboutWindow(Log);
+            _aboutWindow.Closed += (_, _) => _aboutWindow = null;
+            _aboutWindow.Show();
+            _aboutWindow.Activate();
         });
     }
 

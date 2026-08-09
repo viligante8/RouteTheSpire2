@@ -26,6 +26,10 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayName=RouteTheSpire2
+; Matches the app's own single-instance Mutex name (App.xaml.cs), so Restart Manager
+; can find, gracefully close, and (with /RESTARTAPPLICATIONS) relaunch it during a
+; silent self-update triggered from within the app.
+AppMutex=RouteTheSpire2
 
 [Tasks]
 Name: "startmenu"; Description: "Create a Start Menu shortcut"; GroupDescription: "Shortcuts:"

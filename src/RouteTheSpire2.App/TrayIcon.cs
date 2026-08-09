@@ -16,6 +16,7 @@ public sealed class TrayIcon : IDisposable
     public event Action? SettingsRequested;
     public event Action<bool>? EnabledToggled;
     public event Action? DumpRequested;
+    public event Action? AboutRequested;
     public event Action? ExitRequested;
 
     public TrayIcon(bool enabled)
@@ -35,6 +36,8 @@ public sealed class TrayIcon : IDisposable
         menu.Items.Add("Engine log", null, (_, _) => OpenInNotepad(AppPaths.EngineLog));
         menu.Items.Add("Dump scene tree", null, (_, _) => DumpRequested?.Invoke());
         menu.Items.Add(new WinForms.ToolStripSeparator());
+        menu.Items.Add("About RouteTheSpire2…", null, (_, _) => AboutRequested?.Invoke());
+        menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitRequested?.Invoke());
 
         _icon = new WinForms.NotifyIcon
@@ -48,6 +51,9 @@ public sealed class TrayIcon : IDisposable
     }
 
     public void SetEnabled(bool enabled) => _enabledItem.Checked = enabled;
+
+    public void ShowBalloonTip(string title, string text) =>
+        _icon.ShowBalloonTip(4000, title, text, WinForms.ToolTipIcon.Info);
 
     private static Icon BuildIcon()
     {

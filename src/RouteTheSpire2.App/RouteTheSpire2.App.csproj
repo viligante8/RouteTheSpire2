@@ -12,6 +12,15 @@
     <Using Remove="System.Windows.Forms" />
   </ItemGroup>
 
+  <!-- Version comes from the repo-root VERSION file (same one the release workflow tags
+       from), so the running app can compare itself against the latest GitHub release. -->
+  <PropertyGroup>
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\VERSION').Trim())</Version>
+    <!-- Keep InformationalVersion a plain "x.y.z" — Updater parses it with Version.Parse,
+         and the default "+<git-sha>" suffix would break that. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net9.0-windows</TargetFramework>
