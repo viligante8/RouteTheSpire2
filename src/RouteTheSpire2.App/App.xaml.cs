@@ -29,6 +29,8 @@ public partial class App : Application
     private volatile Snapshot _latest = Snapshot.Empty;
     private int _hideCount;   // focus-gate debounce (hide only after N consecutive hidden frames)
     private int _frame;
+    private string? _lastFrameState;  // heartbeat de-dupe: only log FRAME when something changes
+    private int _frameRepeats;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -132,10 +134,21 @@ public partial class App : Application
         _hideCount = showNow ? 0 : _hideCount + 1;
         var show = showNow || _hideCount < 5; // debounce: keep visible a few frames to avoid flicker
 
-        // Heartbeat (~1s) so the log explains what the overlay is doing in the user's session.
+        // Heartbeat so the log explains what the overlay is doing in the user's session. Logged
+        // on STATE CHANGE plus a slow keepalive — an unconditional every-30-frames line wrote
+        // ~2 lines/second, which buries the transitions that actually explain a failure.
         if (_frame % 30 == 0)
-            Log($"FRAME show={show} mapOpen={snap.MapOpen} focused={snap.Focused} enabled={_settings.Enabled} " +
-                $"nodes={snap.MapNodes.Count} clipTop={snap.ClipTop:0} zoom={snap.Zoom:0.##} win={snap.X:0},{snap.Y:0} {snap.W:0}x{snap.H:0}");
+        {
+            var state = $"show={show} mapOpen={snap.MapOpen} focused={snap.Focused} enabled={_settings.Enabled} " +
+                        $"nodes={snap.MapNodes.Count} clipTop={snap.ClipTop:0} zoom={snap.Zoom:0.##} " +
+                        $"win={snap.X:0},{snap.Y:0} {snap.W:0}x{snap.H:0}";
+            if (state != _lastFrameState || ++_frameRepeats >= 60) // keepalive ~every 30s
+            {
+                Log($"FRAME {state}");
+                _lastFrameState = state;
+                _frameRepeats = 0;
+            }
+        }
 
         if (show)
         {
@@ -196,10 +209,32 @@ public partial class App : Application
         });
     }
 
+    private const long MaxLogBytes = 8 * 1024 * 1024; // roll at 8 MB; one previous file is kept
+    private static int _logWrites;
+
     private static void Log(string msg)
     {
-        try { File.AppendAllText(AppPaths.EngineLog, $"{DateTime.Now:HH:mm:ss} {msg}{Environment.NewLine}"); }
+        try
+        {
+            // Roll before the log grows too big to open. Checked every ~256 writes rather than
+            // every line, so the size stat never sits on the render path.
+            if (++_logWrites % 256 == 0) RollLogIfOversized();
+            File.AppendAllText(AppPaths.EngineLog, $"{DateTime.Now:HH:mm:ss} {msg}{Environment.NewLine}");
+        }
         catch { /* ignore */ }
+    }
+
+    private static void RollLogIfOversized()
+    {
+        try
+        {
+            var log = new FileInfo(AppPaths.EngineLog);
+            if (!log.Exists || log.Length < MaxLogBytes) return;
+            var previous = Path.Combine(AppPaths.LogDir, "engine.1.log");
+            File.Delete(previous);            // no-op when absent
+            File.Move(AppPaths.EngineLog, previous);
+        }
+        catch { /* ignore — logging must never break the overlay */ }
     }
 
     protected override void OnExit(ExitEventArgs e)

@@ -16,8 +16,9 @@ public sealed class GeomPoint
 /// Geometry fallback for assigning grid coordinates when the coord field can't be
 /// read from memory. ALL map points stay visible even off-screen, so the collected
 /// set is complete: cluster by screen y → rows (bottom = lowest row), sort each
-/// cluster by x, and biject to the save-file columns sorted ascending. Faithful port
-/// of <c>assignCoordsByGeometry</c> in overlay.mjs.
+/// cluster by x, and biject to the save-file columns sorted ascending. Clusters above
+/// the top save row (the post-act boss point the save graph doesn't list) are dropped.
+/// Port of <c>assignCoordsByGeometry</c> in overlay.mjs.
 /// </summary>
 public static class GeometryCoords
 {
@@ -51,11 +52,18 @@ public static class GeometryCoords
             if (last is not null && Math.Abs(last[0].Y - n.Y) < RowGapPx) last.Add(n);
             else clusters.Add(new List<GeomPoint> { n });
         }
-        if (clusters.Count != rowNums.Count)
+        // The screen can hold MORE point rows than the save graph lists: from Act 3 on, the map
+        // renders a second NBossMapPoint (the post-act boss) above the act boss, so there is one
+        // extra cluster with no matching save row. Rows are bijected from the bottom up (row 0 is
+        // always the bottom-most cluster), so trailing extras sit above every save row and can be
+        // dropped. FEWER clusters than rows is still a real mismatch and aborts as before.
+        if (clusters.Count < rowNums.Count)
         {
             softErr?.Invoke($"geom: {clusters.Count} clusters vs {rowNums.Count} rows");
             return;
         }
+        if (clusters.Count > rowNums.Count)
+            clusters.RemoveRange(rowNums.Count, clusters.Count - rowNums.Count);
         for (var i = 0; i < clusters.Count; i++)
         {
             var cols = saveRows[rowNums[i]];

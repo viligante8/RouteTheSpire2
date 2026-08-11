@@ -63,4 +63,47 @@ public class GeometryTests
         Assert.NotNull(err);
         Assert.Contains("clusters vs", err);
     }
+
+    [Fact]
+    public void Geometry_ignores_extra_cluster_above_top_save_row()
+    {
+        // Act 3 shape: the map renders a second boss point ABOVE the act boss, so the screen has
+        // one more row-cluster than the save graph lists. The save rows must still be assigned.
+        var pts = new List<GeomPoint>
+        {
+            new() { X = 100, Y = 800 },  // row 0
+            new() { X = 300, Y = 805 },
+            new() { X = 120, Y = 400 },  // row 1
+            new() { X = 320, Y = 402 },
+            new() { X = 200, Y = 100 },  // post-act boss — no save row
+        };
+        var keys = new[] { "0,0", "1,0", "0,1", "1,1" };
+        string? err = null;
+        GeometryCoords.AssignByGeometry(pts, keys, e => err = e);
+        Assert.Null(err);
+        Assert.Equal("0,0", pts[0].Coord);
+        Assert.Equal("1,0", pts[1].Coord);
+        Assert.Equal("0,1", pts[2].Coord);
+        Assert.Equal("1,1", pts[3].Coord);
+        Assert.Null(pts[4].Coord); // extra point stays unassigned, never drawn
+    }
+
+    [Fact]
+    public void Geometry_extra_cluster_does_not_shift_rows()
+    {
+        // Guard the bottom-up bijection: the dropped cluster must be the TOP one, so a
+        // single-point bottom row keeps row 0 rather than inheriting the boss row's column.
+        var pts = new List<GeomPoint>
+        {
+            new() { X = 500, Y = 900 },  // row 0 (single point)
+            new() { X = 120, Y = 400 },  // row 1
+            new() { X = 320, Y = 402 },
+            new() { X = 200, Y = 100 },  // extra
+        };
+        GeometryCoords.AssignByGeometry(pts, new[] { "2,0", "0,1", "1,1" });
+        Assert.Equal("2,0", pts[0].Coord);
+        Assert.Equal("0,1", pts[1].Coord);
+        Assert.Equal("1,1", pts[2].Coord);
+        Assert.Null(pts[3].Coord);
+    }
 }
