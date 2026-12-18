@@ -1,12 +1,13 @@
 using System.Globalization;
 using System.Text.Json;
+using RouteTheSpire2.Core.Runs;
 
 namespace RouteTheSpire2.Core.Routing;
 
 /// <summary>
-/// Result of parsing a <c>current_run.save</c> into a routing graph + optimal path.
-/// Mirrors the <c>graphCache</c> object built by <c>loadGraph()</c> plus the values
-/// the engine logs (curKey/gold/minHpPct).
+/// A routed run: the map graph plus the chosen path and the inputs that chose it.
+/// Produced by <see cref="Router.Route"/> from a <see cref="RunObservation"/>, whatever
+/// observed it.
 /// </summary>
 public sealed class RunGraph
 {
@@ -21,9 +22,9 @@ public sealed class RunGraph
 }
 
 /// <summary>
-/// Save-file map graph + optimal path. Faithful port of the "SAVE-FILE MAP GRAPH"
-/// section of overlay.mjs (<c>loadGraph()</c>), factored so the parse is pure and
-/// unit-testable independent of file IO and memory reads.
+/// Parses <c>current_run.save</c> / <c>current_run_mp.save</c> JSON into a
+/// <see cref="RunObservation"/>. Parsing ONLY — routing belongs to <see cref="Router.Route"/>,
+/// which is shared with every other run source.
 /// </summary>
 public static class SaveGraph
 {
@@ -32,11 +33,10 @@ public static class SaveGraph
         => $"{JsNum(GetNum(coord, "col"))},{JsNum(GetNum(coord, "row"))}";
 
     /// <summary>
-    /// Parse a raw <c>current_run.save</c> JSON string into the graph + best path,
-    /// using <paramref name="cfg"/> for weights and the gold/HP dynamic features.
-    /// Returns null on any structural error (matches the JS try/catch → null path).
+    /// Parse a raw save into an observation, or null on any structural error
+    /// (matches the JS try/catch → null path).
     /// </summary>
-    public static RunGraph? BuildGraph(string saveJson, RoutingConfig cfg)
+    public static RunObservation? Parse(string saveJson)
     {
         try
         {
@@ -47,25 +47,12 @@ public static class SaveGraph
             var acts = save.GetProperty("acts");
             var map = acts[actIndex].GetProperty("saved_map");
 
-            // MULTIPLAYER: route on the most-conservative party member — lowest HP%
-            // (defensive reroute) and lowest gold (shop weight). Single-player = party
-            // of one. Missing/empty players → one empty record (safe defaults).
-            var party = new List<JsonElement>();
-            if (save.TryGetProperty("players", out var players) && players.ValueKind == JsonValueKind.Array && players.GetArrayLength() > 0)
-                foreach (var p in players.EnumerateArray()) party.Add(p);
-
-            double minHpPct, gold;
-            int partyCount;
-            if (party.Count == 0)
-            {
-                minHpPct = 100; gold = 0; partyCount = 1; // fallback [{}]
-            }
-            else
-            {
-                minHpPct = party.Min(HpPctOf);
-                gold = party.Min(p => TryNum(p, "gold") ?? 0);
-                partyCount = party.Count;
-            }
+            // MULTIPLAYER: every player is carried; Router.Route routes on the most
+            // conservative member. Single-player is simply a party of one.
+            var party = new List<PartyMember>();
+            if (save.TryGetProperty("players", out var players) && players.ValueKind == JsonValueKind.Array)
+                foreach (var p in players.EnumerateArray())
+                    party.Add(new PartyMember(HpPctOf(p), TryNum(p, "gold") ?? 0));
 
             // nodes: "col,row" → { type, children: ["col,row", ...] }
             var pts = new Dictionary<string, MapNode>();
@@ -88,36 +75,20 @@ public static class SaveGraph
             else if (map.TryGetProperty("start", out var s2) && s2.TryGetProperty("coord", out var sc))
                 curKey = CKey(sc);
 
-            var profile = Router.SelectWeightProfile(cfg, minHpPct);
-
-            double NodeWeight(string type)
-            {
-                var w = profile.Weights.TryGetValue(type, out var v) ? v : 1;
-                // Gold-aware scaling is irrelevant when routing defensively (a shop is
-                // valued as safe passage there, not for buying) — skip in defensive.
-                if (type == "shop" && profile.Profile != "defensive")
-                    w *= Router.GoldAwareShopFactor(cfg, gold);
-                return w;
-            }
-
-            var path = Router.BestPath(pts, curKey, NodeWeight);
-            return new RunGraph
-            {
-                Points = pts,
-                PathOrder = path,
-                Path = new HashSet<string>(path),
-                Profile = profile.Profile,
-                CurKey = curKey,
-                Gold = gold,
-                MinHpPct = minHpPct,
-                PartyCount = partyCount,
-            };
+            return new RunObservation { Points = pts, CurrentKey = curKey, Party = party };
         }
         catch
         {
             return null;
         }
     }
+
+    /// <summary>
+    /// Parse + route in one step. Retained as the pinned entry point for the save-parsing
+    /// regression tests and the offline diagnostic.
+    /// </summary>
+    public static RunGraph? BuildGraph(string saveJson, RoutingConfig cfg)
+        => Parse(saveJson) is { } obs ? Router.Route(obs, cfg) : null;
 
     private static IReadOnlyList<string> ChildKeys(JsonElement node)
     {

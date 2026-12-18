@@ -40,6 +40,16 @@ Requirements: **Windows 10/11 (x64)** and Slay the Spire 2 (Steam).
   turns the defensive colour so a colour flip = "now playing it safe". Co-op routes on the
   most-conservative party member (lowest HP%, lowest gold).
 
+### Co-op (multiplayer)
+
+Works when you're playing solo or **hosting** a co-op run — the party travels the map as one
+after voting, so a single route is still the right answer, and the weights use the
+most-conservative party member.
+
+Joining someone else's game works too. The game only writes a run save on the singleplayer or
+host peer, so a joined client has nothing on disk — the overlay reads the run out of the
+game's live state instead, which every client holds because it simulates the run locally.
+
 ## How it works
 
 ```
@@ -52,7 +62,7 @@ RouteTheSpire2.Core  ── engine ──▶ Snapshot ──▶ RouteTheSpire2.A
    • window/focus, map-point screen positions     • system-tray app + settings
    • HUD clip rect, covered-screen detection      • draws path/circles/letters (zoom-synced)
         ▲
-   current_run.save (map graph + your position + weights)
+   run state: the game's live heap, or current_run.save / current_run_mp.save
 ```
 
 A map point's screen position is computed by **summing local Godot Control offsets up the

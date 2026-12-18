@@ -4,11 +4,11 @@
     "here, as DATA, so a post-patch fix is a JSON edit (and can be hot-shipped without a",
     "new installer). Port of the BIND block in overlay.mjs. Verify names against the",
     "decompiled C# source at ../SlayTheSpire2Gauntlet/decompiled/sts2 after a patch.",
-    "Last audited: game build 23811903 (Godot 4.5.1, .NET 9.0.2)."
+    "Last audited: game v0.115.0 (Godot 4.5.1, .NET 9.0.7)."
   ],
   "schemaVersion": 1,
   "godotVersion": "4.5.1",
-  "dotnetVersion": "9.0.2",
+  "dotnetVersion": "9.0.7",
   "scryModule": "sts2",
   "autoDetectVersions": true,
 
@@ -18,7 +18,25 @@
     "game": "MegaCrit.Sts2.Core.Nodes.NGame",
     "runScene": "MegaCrit.Sts2.Core.Nodes.NRun",
     "settings": "MegaCrit.Sts2.Core.Saves.SettingsSave",
-    "mapPointRegex": "Screens\\.Map\\.N\\w*MapPoint$"
+    "mapPointRegex": "Screens\\.Map\\.N\\w*MapPoint$",
+    "runManager": "MegaCrit.Sts2.Core.Runs.RunManager"
+  },
+
+  "$comment_netRoles": [
+    "MULTIPLAYER. RunManager.Instance.NetService's CONCRETE class tells us which peer we are.",
+    "This decides which run save is valid: the game writes co-op runs to current_run_mp.save",
+    "and single-player runs to current_run.save, and (per RunSaveManager.SaveRun) it writes NO",
+    "save at all unless it is the singleplayer or host peer. A joined client therefore has no",
+    "save to route from and is served by the live run state instead, never by a leftover",
+    "single-player save. The class NAME is read rather than the NetGameType enum because",
+    "Type is an interface property that need not have a backing field. If a patch renames",
+    "these, only this map changes."
+  ],
+  "netRoles": {
+    "MegaCrit.Sts2.Core.Multiplayer.NetSingleplayerGameService": "singleplayer",
+    "MegaCrit.Sts2.Core.Multiplayer.NetHostGameService": "host",
+    "MegaCrit.Sts2.Core.Multiplayer.NetClientGameService": "client",
+    "MegaCrit.Sts2.Core.Multiplayer.NetReplayGameService": "replay"
   },
 
   "fields": {
@@ -35,6 +53,7 @@
     "topBarPotions": "PotionContainer",
     "mapScreen": "MapScreen",
     "mapIsOpen": "IsOpen",
+    "mapPointDictionary": "_mapPointDictionary",
     "capstoneContainer": "CapstoneContainer",
     "currentCapstone": "CurrentCapstoneScreen",
     "submenuStack": "SubmenuStack",
@@ -42,8 +61,32 @@
     "submenuList": "_submenus",
     "listSize": "_size",
     "fullscreen": "Fullscreen",
-    "aspectRatio": "AspectRatioSetting"
+    "aspectRatio": "AspectRatioSetting",
+    "runManagerInstance": "Instance",
+    "netService": "NetService",
+
+    "runState": "_state",
+    "runPlayers": "_players",
+    "visitedMapCoords": "_visitedMapCoords",
+    "playerGold": "_gold",
+    "playerCreature": "Creature",
+    "creatureCurrentHp": "_currentHp",
+    "creatureMaxHp": "_maxHp",
+    "mapPointModel": "Point",
+    "mapPointCoord": "coord",
+    "mapPointType": "PointType",
+    "mapPointChildren": "Children"
   },
+
+  "$comment_mapPointTypeNames": [
+    "MapPointType ordinal -> the room-type name the weights are keyed by, i.e. the same",
+    "snake_case spelling the save file writes via SnakeCaseJsonStringEnumConverter. INDEXED BY",
+    "ENUM VALUE: if a patch inserts a member, every later entry shifts. Verify against",
+    "MegaCrit.Sts2.Core.Map/MapPointType.cs in the decompiled source."
+  ],
+  "mapPointTypeNames": [
+    "unassigned", "unknown", "shop", "treasure", "rest_site", "monster", "elite", "boss", "ancient"
+  ],
 
   "nodes": { "theMap": "TheMap", "points": "Points" },
 
@@ -58,7 +101,7 @@
   "$comment_godotOffsets": [
     "Native Godot Control/Node struct field offsets (bytes), keyed by Godot version — the",
     "ONLY game-version-sensitive numbers in the clean-room reader. Calibrated + VERIFIED LIVE",
-    "for build 23811903 (Godot 4.5.1): map-point wrappers reached via the managed heap, then",
+    "for build 23811903, re-verified on v0.115.0 (Godot 4.5.1): map-point wrappers reached via the managed heap, then",
     "control = contiguous Rect2 { position@+0x4B8=1208, size@+0x4C0=1216 } anchored on the",
     "known 56x56 size; node.parent@+0x128=296 found as the offset whose upward walk reaches",
     "the MapScreen node. visible/name/children stay null — the heap-enumeration discovery",

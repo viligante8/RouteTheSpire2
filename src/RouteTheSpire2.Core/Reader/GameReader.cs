@@ -53,9 +53,11 @@ public sealed class GameReader(Bind bind) : IGameReader
         => _clr.EnumerateByType(new System.Text.RegularExpressions.Regex(regex))
                .Select(o => (IDotNetObject)new ClrInstanceObject(o));
 
-    public void Dispose()
+    public void Disconnect()
     {
         _clr.Dispose();
         _mem.Dispose();
     }
+
+    public void Dispose() => Disconnect();
 }

@@ -16,8 +16,28 @@ public interface IDotNetObject
     /// <summary>Fully-qualified runtime type name (e.g. MegaCrit.Sts2....NNormalMapPoint). Port of getClassName().</summary>
     string ClassName { get; }
 
+    /// <summary>
+    /// Heap address — a stable identity for this object for as long as the heap snapshot
+    /// lives. Lets a caller key on WHICH object it read rather than on some field's value,
+    /// which is how a heap-observed map graph identifies its nodes and matches them to the
+    /// on-screen points built from the very same objects. 0 for a type handle.
+    /// </summary>
+    ulong Address { get; }
+
     /// <summary>Read a reference-typed field as another managed object, or null.</summary>
     IDotNetObject? GetObject(string field);
+
+    /// <summary>
+    /// Read a collection field — <c>T[]</c>, <c>List&lt;T&gt;</c>, <c>HashSet&lt;T&gt;</c> or the
+    /// values of a <c>Dictionary</c>, of a REFERENCE element type — as its elements. Empty when
+    /// the field is absent, null, or of an unsupported shape; never throws.
+    ///
+    /// This reaches into BCL collection internals (<c>_items</c>/<c>_size</c>,
+    /// <c>_entries</c>/<c>_count</c>), which is the one place the reader depends on the .NET
+    /// runtime's layout rather than the game's own field names — so it is the first thing to
+    /// re-check after a runtime bump.
+    /// </summary>
+    IReadOnlyList<IDotNetObject> GetObjects(string field);
 
     /// <summary>Read a numeric field (int/long/float/double/enum) as a double, or null.</summary>
     double? GetNumber(string field);
@@ -65,6 +85,9 @@ public interface IGameReader : IDisposable
     /// <summary>Attach to the given process id. Returns false if the runtimes can't be resolved.</summary>
     bool Connect(int pid);
 
+    /// <summary>Release the attach (the game closed). <see cref="Connect"/> may be called again.</summary>
+    void Disconnect();
+
     WindowInfo GetWindowInfo(string cls, string title);
     IDotNetObject? GetClass(string name);
     IGodotNode? GetNode(ulong ptr);
@@ -76,6 +99,10 @@ public interface IGameReader : IDisposable
     /// <summary>Raw process-memory read (for the calibrated heap-based map discovery).</summary>
     bool TryReadMemory(ulong address, Span<byte> buffer);
 
-    /// <summary>Drop cached managed heap data so the next read reflects current process state.</summary>
+    /// <summary>
+    /// Drop cached managed heap data so the next read reflects current process state. Every
+    /// <see cref="IDotNetObject"/> obtained earlier is dead afterwards: using one can fault inside
+    /// the CLR's data access library, which takes this process down rather than throwing.
+    /// </summary>
     void Flush();
 }

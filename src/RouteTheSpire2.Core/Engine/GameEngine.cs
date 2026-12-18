@@ -3,6 +3,7 @@ using System.Text.Json;
 using RouteTheSpire2.Core.Geometry;
 using RouteTheSpire2.Core.Reader;
 using RouteTheSpire2.Core.Routing;
+using RouteTheSpire2.Core.Runs;
 
 namespace RouteTheSpire2.Core.Engine;
 
@@ -20,7 +21,7 @@ public sealed class GameEngine : IDisposable
 {
     private readonly Bind _bind;
     private readonly IGameReader _reader;
-    private readonly SaveLocator _saveLocator;
+    private readonly IRunSource _source;
     private readonly string _weightsPath;
     private readonly string? _gameSettingsPath;
     private readonly Action<string> _log;
@@ -29,11 +30,11 @@ public sealed class GameEngine : IDisposable
     private long _fpsMtime;
     private int _fpsLimit = 60; // FALLBACK_FPS
 
-    // save-graph cache (mirrors loadGraph's mtime gating)
+    // Routed-graph cache. Sources hand back the SAME observation instance while the run is
+    // unchanged, so reference identity (plus the weights file's mtime) is the re-route signal.
     private RunGraph? _graph;
-    private DateTime _saveMtime;
+    private RunObservation? _observation;
     private DateTime _weightsMtime;
-    private string? _savePath;
 
     // Two independent cadences so scrolling tracks smoothly:
     //   ReadFrame() — FAST loop (render thread): window + raw-memory position re-reads from the
@@ -50,17 +51,25 @@ public sealed class GameEngine : IDisposable
     private int _aspectSetting;      // 0 = auto; else AspectRatioSetting enum (1=4:3 2=16:10 3=16:9 4=21:9)
     private bool _fullscreen = true;
     private volatile string _profile = "normal";
+    private NetRole _netRole = NetRole.Unknown;   // written by the slow loop only
+    private NetRole _loggedRole = NetRole.Unknown;
 
     public GameEngine(Bind bind, IGameReader reader, string saveRoot, string weightsPath,
         string? gameSettingsPath = null, Action<string>? log = null)
     {
         _bind = bind;
         _reader = reader;
-        _saveLocator = new SaveLocator(saveRoot);
         _weightsPath = weightsPath;
         _gameSettingsPath = gameSettingsPath;
         _log = log ?? (_ => { });
-        _saveLocator.SaveFileChanged += f => _log($"SAVE FILE: {f ?? "(none — not in a run)"}");
+
+        var locator = new SaveLocator(saveRoot);
+        locator.SaveFileChanged += f => _log($"SAVE FILE: {f ?? "(none — not in a run)"}");
+        _source = new RunSourceSelector(
+            new SaveFileRunSource(locator, m => _log(m)),
+            new MemoryRunSource(reader, bind, m => _log(m)),
+            RunSourceMode.SaveWithMemoryValidation,
+            m => _log(m));
     }
 
     /// <summary>Current desired poll interval (ms), following the game's fps_limit.</summary>
@@ -73,13 +82,23 @@ public sealed class GameEngine : IDisposable
     public bool TryConnect()
     {
         var proc = Process.GetProcessesByName("SlayTheSpire2").FirstOrDefault();
-        if (proc is null) return _reader.IsConnected;
+        if (proc is null)
+        {
+            // The game closed. Staying attached would fail, and log, on every tick until it reopens.
+            if (_reader.IsConnected)
+            {
+                _reader.Disconnect();
+                _mapCache = null; _mapOpen = false; _netRole = NetRole.Unknown;
+                _log("READER: game closed, detached");
+            }
+            return false;
+        }
         if (_reader.IsConnected && proc.Id == _connectedPid) return true;
         var ok = _reader.Connect(proc.Id);
         if (ok)
         {
             _connectedPid = proc.Id;
-            _mapCache = null; _mapOpen = false;
+            _mapCache = null; _mapOpen = false; _netRole = NetRole.Unknown;
             _log($"READER: connected to pid {proc.Id} (managed={_reader.IsConnected})");
         }
         return ok;
@@ -132,6 +151,17 @@ public sealed class GameEngine : IDisposable
     public void Tick()
     {
         RefreshPollInterval();
+
+        // Net role FIRST: which peer we are decides which source can observe this run at all,
+        // so it has to be known before observing rather than checked afterwards. One heap
+        // flush serves the role read and the managed nav below.
+        if (_reader.IsConnected)
+        {
+            _reader.Flush();
+            RefreshNetRole();
+            LogRoleOnce();
+        }
+
         var graph = LoadGraph();
         _profile = graph?.Profile ?? "normal";
 
@@ -140,12 +170,14 @@ public sealed class GameEngine : IDisposable
         try
         {
             RefreshMapState(); // ClrMD nav
+
             if (_mapOpen && _mapScreenNative != 0)
             {
                 var cache = _mapCache;
                 if (cache is null || cache.MapScreenNative != _mapScreenNative
                     || DateTime.UtcNow - cache.At > TimeSpan.FromMilliseconds(RediscoverMs))
-                    _mapCache = MapDiscovery.Discover(_reader, _bind, graph, _mapScreenNative);
+                    _mapCache = MapDiscovery.Discover(
+                        _reader, _bind, _source, _observation!, graph, _mapScreenNative);
             }
             else
             {
@@ -161,7 +193,6 @@ public sealed class GameEngine : IDisposable
     // display settings for zoom. Called from Tick (state thread), never the render loop.
     private void RefreshMapState()
     {
-        _reader.Flush();
         var inst = _reader.GetClass(_bind.Classes.Game)?.GetObject(F("gameInstance"));
         var scene = inst?.GetObject(F("rootSceneContainer"))?.GetObject(F("currentScene"));
         if (scene is null || scene.ClassName != _bind.Classes.RunScene) { _mapOpen = false; _mapScreenNative = 0; return; }
@@ -175,6 +206,37 @@ public sealed class GameEngine : IDisposable
         _mapScreenNative = mapScreen.GetPointer(F("nativePtr"));
         _clipTop = ClipTopFromTopBar(gui);
         ReadDisplaySettings();
+    }
+
+    // MULTIPLAYER: which peer are we? RunManager.Instance.NetService's concrete class maps to
+    // the role via bind.netRoles (the NetGameType enum lives behind an interface property that
+    // need not have a backing field, so the class name is the reliable signal). Unknown at the
+    // main menu and after a patch renames the services — Unknown stays permissive and falls back
+    // to the pre-multiplayer "freshest save wins" behavior.
+    private void RefreshNetRole()
+    {
+        try
+        {
+            var svc = _reader.GetClass(_bind.Classes.RunManager)
+                             ?.GetObject(F("runManagerInstance"))
+                             ?.GetObject(F("netService"));
+            _netRole = svc is not null
+                       && _bind.NetRoles.TryGetValue(svc.ClassName, out var name)
+                       && Enum.TryParse<NetRole>(name, ignoreCase: true, out var role)
+                ? role
+                : NetRole.Unknown;
+        }
+        catch { _netRole = NetRole.Unknown; }
+    }
+
+    // One line per role change. Which source can serve the role is the interesting part.
+    private void LogRoleOnce()
+    {
+        if (_netRole == _loggedRole) return;
+        _loggedRole = _netRole;
+        _log(_netRole.CanRouteFromSave()
+            ? $"NET ROLE: {_netRole} (save={_netRole.SaveKind()?.ToString() ?? "freshest"})"
+            : $"NET ROLE: {_netRole} — this peer writes no run save; routing from the live run state");
     }
 
     // Covered-screen: CapstoneContainer.CurrentCapstoneScreen != null, OR a submenu is stacked.
@@ -257,28 +319,28 @@ public sealed class GameEngine : IDisposable
         catch { return default; }
     }
 
-    // Port of loadGraph's file/mtime gating around the pure SaveGraph.BuildGraph.
+    // Observe the run through the active source, then route. Sourcing and routing are kept
+    // apart on purpose: the source decides WHAT the run looks like, Router.Route decides where
+    // to go, and every source shares the latter.
     private RunGraph? LoadGraph()
     {
-        var saveFile = _saveLocator.Resolve();
-        if (saveFile is null) { _graph = null; _savePath = null; return null; }
+        var obs = _source.Observe(_netRole);
+        if (obs is null) { _graph = null; _observation = null; return null; }
 
-        DateTime saveMtime, weightsMtime;
-        try { saveMtime = File.GetLastWriteTimeUtc(saveFile); } catch { return _graph; }
+        DateTime weightsMtime;
         try { weightsMtime = File.Exists(_weightsPath) ? File.GetLastWriteTimeUtc(_weightsPath) : default; }
         catch { weightsMtime = default; }
 
-        if (_graph is not null && saveFile == _savePath && saveMtime == _saveMtime && weightsMtime == _weightsMtime)
+        if (_graph is not null && ReferenceEquals(obs, _observation) && weightsMtime == _weightsMtime)
             return _graph;
 
-        _saveMtime = saveMtime; _weightsMtime = weightsMtime; _savePath = saveFile;
+        _observation = obs;
+        _weightsMtime = weightsMtime;
         var cfg = RoutingConfig.LoadFromJson(SafeRead(_weightsPath));
-        var save = SafeRead(saveFile);
-        _graph = save is null ? null : SaveGraph.BuildGraph(save, cfg);
-        if (_graph is not null)
-            _log($"GRAPH: {_graph.Points.Count} pts, cur={_graph.CurKey}, party={_graph.PartyCount}, " +
-                 $"gold(min)={_graph.Gold}, hp(min)={_graph.MinHpPct:0}%, profile={_graph.Profile}, " +
-                 $"path={string.Join(" > ", _graph.PathOrder)}");
+        _graph = Router.Route(obs, cfg);
+        _log($"GRAPH[{_source.Name}]: {_graph.Points.Count} pts, cur={_graph.CurKey}, party={_graph.PartyCount}, " +
+             $"gold(min)={_graph.Gold}, hp(min)={_graph.MinHpPct:0}%, profile={_graph.Profile}, " +
+             $"path={string.Join(" > ", _graph.PathOrder)}");
         return _graph;
     }
 

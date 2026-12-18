@@ -2,6 +2,7 @@ using System.Diagnostics;
 using RouteTheSpire2.Core.Engine;
 using RouteTheSpire2.Core.Reader;
 using RouteTheSpire2.Core.Routing;
+using RouteTheSpire2.Core.Runs;
 
 // RouteTheSpire2.Diag — offline/live diagnostic. Resolves the active run's optimal path
 // from the save file (works with the game closed) and reports reader attach status.
@@ -19,8 +20,14 @@ var saveRoot = args.Length > 0
 Console.WriteLine($"SAVE ROOT: {saveRoot}");
 
 var locator = new SaveLocator(saveRoot);
+foreach (var f in SaveLocator.FindSaveFiles(saveRoot, 0))
+{
+    var mtime = File.Exists(f) ? File.GetLastWriteTimeUtc(f).ToString("u") : "?";
+    Console.WriteLine($"  found [{SaveLocator.KindOf(f)}] {f}  ({mtime})");
+}
+// Role is unknown until the reader attaches, so this is the freshest-of-either-kind answer.
 var save = locator.Resolve();
-Console.WriteLine($"SAVE FILE: {save ?? "(none — not in a run)"}");
+Console.WriteLine($"SAVE FILE: {save ?? "(none — not in a run)"} [{locator.ResolvedKind?.ToString() ?? "-"}]");
 
 if (save is not null)
 {
@@ -47,6 +54,78 @@ var reader = new GameReader(bind);
 var connected = reader.Connect(proc.Id);
 Console.WriteLine($"READER: pid={proc.Id} attached={connected}");
 if (!connected) return;
+
+// MULTIPLAYER: which peer are we? RunManager.Instance.NetService's concrete class decides
+// which run save is valid — and whether one exists at all (a joined client writes none).
+var netSvc = reader.GetClass(bind.Classes.RunManager)
+                   ?.GetObject(bind.Fields["runManagerInstance"])
+                   ?.GetObject(bind.Fields["netService"]);
+var roleName = netSvc is not null && bind.NetRoles.TryGetValue(netSvc.ClassName, out var rn) ? rn : null;
+Console.WriteLine($"NET ROLE: {roleName ?? "unknown"}  (NetService={netSvc?.ClassName ?? "null"})");
+if (roleName is not null && Enum.TryParse<NetRole>(roleName, ignoreCase: true, out var netRole))
+{
+    if (netRole.CanRouteFromSave())
+    {
+        var roleSave = new SaveLocator(saveRoot).Resolve(netRole.SaveKind());
+        Console.WriteLine($"  save for this role: {roleSave ?? "(none — no route will be drawn)"}");
+    }
+    else
+    {
+        Console.WriteLine("  this peer writes NO run save — it is routed from the live RunState in memory");
+    }
+}
+else if (netSvc is not null)
+{
+    Console.WriteLine("  UNMAPPED NetService class — add it to bind.manifest.json netRoles");
+}
+
+// ---- RUN SOURCE VALIDATION -----------------------------------------------------------
+// The heap source is what serves a joined co-op client, whose route can NEVER be checked
+// against a save file because none exists. Wherever a save DOES exist, both sources see the
+// same run, so any disagreement here is a heap-reader defect that would otherwise only show
+// up as a silently wrong route on someone else's screen. Run this in singleplayer and while
+// hosting, on the map screen, before switching the engine to MemoryOnly.
+{
+    var roleForSources = roleName is not null && Enum.TryParse<NetRole>(roleName, ignoreCase: true, out var r)
+        ? r : NetRole.Unknown;
+
+    var saveSource = new SaveFileRunSource(new SaveLocator(saveRoot), Console.WriteLine);
+    var memorySource = new MemoryRunSource(reader, bind, Console.WriteLine);
+
+    var fromSave = saveSource.Observe(roleForSources);
+    var fromMemory = memorySource.Observe(roleForSources);
+
+    Console.WriteLine("RUN SOURCES:");
+    Console.WriteLine($"  save   : {Describe(fromSave)}");
+    Console.WriteLine($"  memory : {Describe(fromMemory)}");
+
+    if (fromSave is null && fromMemory is null)
+    {
+        Console.WriteLine("  -> neither source sees a run (open the map during a run)");
+    }
+    else if (fromSave is null)
+    {
+        Console.WriteLine("  -> no save for this role; the heap is the only possible source (expected for a client)");
+    }
+    else if (fromMemory is null)
+    {
+        Console.WriteLine("  -> HEAP READ FAILED while a save exists — the memory source is not ready");
+    }
+    else if (RunObservations.Explain(fromSave, fromMemory) is { } difference)
+    {
+        Console.WriteLine($"  -> DIVERGENCE: {difference}");
+    }
+    else
+    {
+        var cfg = RoutingConfig.Defaults();
+        var same = Router.Route(fromSave, cfg).PathOrder
+            .SequenceEqual(Router.Route(fromMemory, cfg).PathOrder);
+        Console.WriteLine(same
+            ? "  -> AGREE (same graph, position, party and route) — safe to switch to MemoryOnly"
+            : "  -> observations agree but routes differ — investigate before switching");
+    }
+}
+Console.WriteLine();
 
 var game = reader.GetClass(bind.Classes.Game);
 Console.WriteLine(game is null
@@ -219,3 +298,12 @@ static IEnumerable<(int Off, float Val)> ScanFloatsNear(ProcessMemory mem, ulong
         if (float.IsFinite(v) && Math.Abs(v - target) <= tol) yield return (off, v);
     }
 }
+
+
+static string Describe(RunObservation? obs)
+    => obs is null
+        ? "(nothing observed)"
+        : $"{obs.Points.Count} pts, cur={obs.CurrentKey ?? "(none)"}, party={obs.Party.Count}"
+          + (obs.Party.Count > 0
+              ? $", minHp={obs.Party.Min(p => p.HpPct):0}%, minGold={obs.Party.Min(p => p.Gold)}"
+              : "");

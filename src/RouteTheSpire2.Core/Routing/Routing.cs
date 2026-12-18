@@ -1,3 +1,5 @@
+using RouteTheSpire2.Core.Runs;
+
 namespace RouteTheSpire2.Core.Routing;
 
 /// <summary>A map node in the routing DAG: room type + outgoing edges (child keys).</summary>
@@ -17,6 +19,57 @@ public sealed record WeightProfile(Dictionary<string, double> Weights, string Pr
 public static class Router
 {
     private static double Clamp01(double x) => Math.Max(0, Math.Min(1, x));
+
+    /// <summary>
+    /// Route an observed run. This is THE routing entry point — every run source funnels
+    /// through it, so the save file and the live heap can never diverge in routing behaviour,
+    /// only in how they observed the run.
+    ///
+    /// Co-op routes on the MOST CONSERVATIVE party member: the lowest HP% drives the
+    /// defensive reroute and the lowest gold drives the shop weighting. An empty party is
+    /// treated as a healthy, broke party of one — the same safe default the save parser has
+    /// always used for a save with no players array.
+    /// </summary>
+    public static RunGraph Route(RunObservation obs, RoutingConfig cfg)
+    {
+        double minHpPct, gold;
+        int partyCount;
+        if (obs.Party.Count == 0)
+        {
+            minHpPct = 100; gold = 0; partyCount = 1;
+        }
+        else
+        {
+            minHpPct = obs.Party.Min(p => p.HpPct);
+            gold = obs.Party.Min(p => p.Gold);
+            partyCount = obs.Party.Count;
+        }
+
+        var profile = SelectWeightProfile(cfg, minHpPct);
+
+        double NodeWeight(string type)
+        {
+            var w = profile.Weights.TryGetValue(type, out var v) ? v : 1;
+            // Gold-aware scaling is irrelevant when routing defensively (a shop is valued as
+            // safe passage there, not for buying) — skip in defensive.
+            if (type == "shop" && profile.Profile != "defensive")
+                w *= GoldAwareShopFactor(cfg, gold);
+            return w;
+        }
+
+        var path = BestPath(obs.Points, obs.CurrentKey, NodeWeight);
+        return new RunGraph
+        {
+            Points = obs.Points is Dictionary<string, MapNode> d ? d : new Dictionary<string, MapNode>(obs.Points),
+            PathOrder = path,
+            Path = new HashSet<string>(path),
+            Profile = profile.Profile,
+            CurKey = obs.CurrentKey,
+            Gold = gold,
+            MinHpPct = minHpPct,
+            PartyCount = partyCount,
+        };
+    }
 
     /// <summary>
     /// Gold-aware shop multiplier 0..1 (×0 at/below minUsefulGold, ×1 at/above

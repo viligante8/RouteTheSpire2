@@ -15,6 +15,7 @@ public sealed class ProcessMemory : IDisposable
 
     public bool Open(int pid)
     {
+        Dispose(); // a re-open must not leak the previous handle
         _handle = NativeMethods.OpenProcess(
             NativeMethods.PROCESS_VM_READ | NativeMethods.PROCESS_QUERY_INFORMATION, false, (uint)pid);
         return _handle != 0;

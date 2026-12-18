@@ -1,6 +1,7 @@
 using RouteTheSpire2.Core.Geometry;
 using RouteTheSpire2.Core.Reader;
 using RouteTheSpire2.Core.Routing;
+using RouteTheSpire2.Core.Runs;
 
 namespace RouteTheSpire2.Core.Engine;
 
@@ -21,16 +22,24 @@ public sealed class MapPointCache
 /// <summary>
 /// Clean-room map-point discovery, verified live (61/61 positions reproduce the save-graph
 /// rows). Two phases matching the original engine's rediscover-vs-fast-tick split:
-///   Discover  — enumerate map-point wrappers off the managed heap, sum each one's Control
-///               position up the parent chain (calibrated offsets), assign grid coords by
-///               geometry, keep the on-path points. Run every ~500 ms.
+///   Discover  — take the map screen's point wrappers, sum each one's Control
+///               position up the parent chain (calibrated offsets), let the RUN SOURCE name
+///               each point, keep the on-path ones. Run every ~500 ms.
 ///   ReadPositions — cheap per-tick raw re-read of the cached on-path Control positions.
 /// Uses only Control position/size + Node.parent offsets (no native tree walk / visible).
 /// </summary>
 public static class MapDiscovery
 {
-    /// <summary>Full scan: heap-enumerate, sum positions, assign coords, keep on-path points.</summary>
-    public static MapPointCache Discover(IGameReader reader, Bind bind, RunGraph graph, ulong mapScreenNative)
+    /// <summary>
+    /// Full pass: collect the on-screen points, sum positions, let <paramref name="source"/> name each point,
+    /// keep the on-path ones.
+    ///
+    /// Naming is delegated because it is the one source-specific step: a save-backed run can
+    /// only match screen to file by geometry, while a heap-backed run already holds the very
+    /// objects the screen was built from. Discovery itself is source-agnostic.
+    /// </summary>
+    public static MapPointCache Discover(IGameReader reader, Bind bind, IRunSource source,
+        RunObservation observation, RunGraph graph, ulong mapScreenNative)
     {
         var off = bind.OffsetsForCurrentVersion();
         if (off is null || !off.IsCalibrated || mapScreenNative == 0)
@@ -39,28 +48,26 @@ public static class MapDiscovery
         int posX = off.Control.PositionX!.Value, sizeX = off.Control.SizeX!.Value, parent = off.Node.Parent!.Value;
         var nativePtrField = bind.Fields.GetValueOrDefault("nativePtr", "NativePtr");
 
-        reader.Flush(); // fresh heap snapshot for enumeration
+        reader.Flush(); // fresh view of the managed heap
 
-        var geom = new List<GeomPoint>();
-        var ptrByGeom = new List<ulong>();
-        foreach (var p in reader.EnumerateManaged(bind.Classes.MapPointRegex))
+        var discovered = new List<DiscoveredMapPoint>();
+        foreach (var p in MapScreenPoints.Read(reader, bind))
         {
             var np = p.GetPointer(nativePtrField);
             if (np == 0) continue;
             var (x, y) = SumToRoot(reader, np, mapScreenNative, posX, parent);
             var (w, h) = ReadVec2(reader, np + (ulong)sizeX);
-            geom.Add(new GeomPoint { X = x, Y = y, Width = w, Height = h });
-            ptrByGeom.Add(np);
+            discovered.Add(new DiscoveredMapPoint(p, np, new GeomPoint { X = x, Y = y, Width = w, Height = h }));
         }
-        if (geom.Count == 0)
+        if (discovered.Count == 0)
             return new MapPointCache { MapScreenNative = mapScreenNative, OnPath = Array.Empty<MapPointRef>() };
 
-        GeometryCoords.AssignByGeometry(geom, graph.Points.Keys);
+        source.AssignKeys(discovered, observation);
 
-        // coord -> (nativePtr, size)
+        // node key -> (nativePtr, size)
         var byCoord = new Dictionary<string, (ulong Ptr, double W, double H)>();
-        for (var i = 0; i < geom.Count; i++)
-            if (geom[i].Coord is { } c) byCoord[c] = (ptrByGeom[i], geom[i].Width, geom[i].Height);
+        foreach (var d in discovered)
+            if (d.Geom.Coord is { } c) byCoord[c] = (d.NativePtr, d.Geom.Width, d.Geom.Height);
 
         var onPath = new List<MapPointRef>();
         foreach (var coord in graph.PathOrder)

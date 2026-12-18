@@ -48,6 +48,9 @@ public sealed class ClassesBind
     public string RunScene { get; set; } = "";
     public string Settings { get; set; } = "";
     public string MapPointRegex { get; set; } = "";
+
+    /// <summary>Static run singleton; its <c>NetService</c> tells us host vs. joined client.</summary>
+    public string RunManager { get; set; } = "";
 }
 
 public sealed class HudBarBind
@@ -79,6 +82,22 @@ public sealed class Bind
     public List<string> CoordCandidates { get; set; } = new();
     public List<List<string>> ColRowPairs { get; set; } = new();
     public HudBarBind HudBar { get; set; } = new();
+
+    /// <summary>
+    /// Concrete <c>INetGameService</c> implementation class name → net role
+    /// ("singleplayer" / "host" / "client" / "replay"). The role decides WHICH run-save
+    /// file is valid, and whether routing is possible at all: a joined client writes no
+    /// save. Kept as strings so this layer stays pure data (no Engine dependency).
+    /// </summary>
+    public Dictionary<string, string> NetRoles { get; set; } = new();
+
+    /// <summary>
+    /// <c>MapPointType</c> ordinal → the room-type name the weights are keyed by. Indexed by
+    /// the enum's VALUE, so order matters: a patch that inserts a member shifts everything
+    /// after it. These are the same snake_case spellings the save file uses.
+    /// </summary>
+    public List<string> MapPointTypeNames { get; set; } = new();
+
     public Dictionary<string, GodotOffsets> GodotOffsets { get; set; } = new();
 
     private static readonly JsonSerializerOptions Opts = new()
@@ -117,7 +136,7 @@ public sealed class Bind
     public static Bind BuiltInDefault() => new()
     {
         GodotVersion = "4.5.1",
-        DotnetVersion = "9.0.2",
+        DotnetVersion = "9.0.7",
         ScryModule = "sts2",
         Window = new WindowBind { Class = "Engine", Title = "Slay the Spire 2" },
         Classes = new ClassesBind
@@ -126,18 +145,39 @@ public sealed class Bind
             RunScene = "MegaCrit.Sts2.Core.Nodes.NRun",
             Settings = "MegaCrit.Sts2.Core.Saves.SettingsSave",
             MapPointRegex = @"Screens\.Map\.N\w*MapPoint$",
+            RunManager = "MegaCrit.Sts2.Core.Runs.RunManager",
+        },
+        NetRoles = new()
+        {
+            ["MegaCrit.Sts2.Core.Multiplayer.NetSingleplayerGameService"] = "singleplayer",
+            ["MegaCrit.Sts2.Core.Multiplayer.NetHostGameService"] = "host",
+            ["MegaCrit.Sts2.Core.Multiplayer.NetClientGameService"] = "client",
+            ["MegaCrit.Sts2.Core.Multiplayer.NetReplayGameService"] = "replay",
         },
         Fields = new()
         {
             ["gameInstance"] = "Instance", ["nativePtr"] = "NativePtr",
             ["rootSceneContainer"] = "RootSceneContainer", ["currentScene"] = "_currentScene",
             ["globalUi"] = "GlobalUi", ["topBar"] = "TopBar", ["mapScreen"] = "MapScreen", ["mapIsOpen"] = "IsOpen",
+            ["mapPointDictionary"] = "_mapPointDictionary",
             ["topBarHp"] = "Hp", ["topBarGold"] = "Gold", ["topBarDeck"] = "Deck",
             ["topBarPause"] = "Pause", ["topBarPotions"] = "PotionContainer",
             ["capstoneContainer"] = "CapstoneContainer", ["currentCapstone"] = "CurrentCapstoneScreen",
             ["submenuStack"] = "SubmenuStack", ["submenuInner"] = "Stack",
             ["submenuList"] = "_submenus", ["listSize"] = "_size",
             ["fullscreen"] = "Fullscreen", ["aspectRatio"] = "AspectRatioSetting",
+            ["runManagerInstance"] = "Instance", ["netService"] = "NetService",
+            // Live run state (the heap-backed run source)
+            ["runState"] = "_state", ["runPlayers"] = "_players",
+            ["visitedMapCoords"] = "_visitedMapCoords",
+            ["playerGold"] = "_gold", ["playerCreature"] = "Creature",
+            ["creatureCurrentHp"] = "_currentHp", ["creatureMaxHp"] = "_maxHp",
+            ["mapPointModel"] = "Point", ["mapPointCoord"] = "coord",
+            ["mapPointType"] = "PointType", ["mapPointChildren"] = "Children",
+        },
+        MapPointTypeNames = new()
+        {
+            "unassigned", "unknown", "shop", "treasure", "rest_site", "monster", "elite", "boss", "ancient",
         },
         Nodes = new() { ["theMap"] = "TheMap", ["points"] = "Points" },
         CoordCandidates = new()
