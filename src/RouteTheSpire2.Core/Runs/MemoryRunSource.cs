@@ -100,6 +100,12 @@ public sealed class MemoryRunSource(IGameReader reader, Bind bind, Action<string
             points[key] = new MapNode(TypeName(model.GetNumber(typeField)), children);
         }
 
+        // On an act change the game clears the map and adds the new rooms back one at a time, so a
+        // read can land partway. It draws a line to every child once it is done, so a child that is
+        // not on the map means it is still filling.
+        if (points.Values.Any(p => p.Children.Any(c => !points.ContainsKey(c))))
+            throw new InvalidOperationException("the map is still loading");
+
         // Double Boss (Ascension 10+) puts a second boss above the act boss, as its child. The
         // save parser has never included it and there is no choice left to route by then, so it is
         // dropped to keep the two sources describing the same map.

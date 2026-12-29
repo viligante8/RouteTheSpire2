@@ -139,6 +139,32 @@ public class MemoryRunSourceTests
         Assert.Single(logs); // reported once, not on every tick
     }
 
+    // On an act change the game clears the map and adds the new rooms back one at a time. Caught
+    // partway, every room present is readable, but some lead to rooms that are not there yet.
+    [Fact]
+    public void Observe_RefusesAMapTheGameIsStillFilling()
+    {
+        var logs = new List<string>();
+        var reader = Build(LaneNodes(), party: [(80, 100, 300)], visitedKeys: [],
+            notYetAdded: ["1,1", "1,2", "0,3", "0,0"]);
+
+        Assert.Null(new MemoryRunSource(reader, Bind, logs.Add).Observe(NetRole.Client));
+        Assert.Single(logs);
+    }
+
+    // The starting point is added last, so for a moment only it is missing. No room leads to it,
+    // which leaves the position unknown, and an unknown position must draw no route.
+    [Fact]
+    public void Observe_DrawsNoRoute_WhenOnlyTheStartingPointIsMissing()
+    {
+        var reader = Build(LaneNodes(), party: [(80, 100, 300)], visitedKeys: [], notYetAdded: ["0,0"]);
+
+        var obs = SourceOver(reader).Observe(NetRole.Client)!;
+
+        Assert.Null(obs.CurrentKey);
+        Assert.Empty(Router.Route(obs, RoutingConfig.Defaults()).PathOrder);
+    }
+
     [Fact]
     public void Observe_DoesNotScanTheHeap_OutsideARun()
     {

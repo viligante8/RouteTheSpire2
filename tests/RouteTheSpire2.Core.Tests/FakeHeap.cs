@@ -73,6 +73,7 @@ public static class FakeGame
     /// Wire up NGame → RootSceneContainer → NRun → RunState (players + visited coords) and the
     /// on-screen N*MapPoint wrappers, each holding the MapPoint model the graph is read from.
     /// <paramref name="leftovers"/> are wrappers on the heap but no longer on the map screen.
+    /// <paramref name="notYetAdded"/> are keys the game has not put on the map screen yet.
     /// </summary>
     public static FakeReader Build(
         IEnumerable<Node> nodes,
@@ -80,7 +81,8 @@ public static class FakeGame
         IEnumerable<string>? visitedKeys = null,
         string sceneClass = "MegaCrit.Sts2.Core.Nodes.NRun",
         IEnumerable<IDotNetObject>? leftovers = null,
-        bool mapDictionaryReadable = true)
+        bool mapDictionaryReadable = true,
+        IReadOnlyCollection<string>? notYetAdded = null)
     {
         // MapPoint models first, so children can reference them.
         var models = new Dictionary<string, FakeObject>();
@@ -100,6 +102,7 @@ public static class FakeGame
 
         // Each model is presented on screen by an N*MapPoint wrapper.
         var wrappers = nodeList
+            .Where(n => notYetAdded?.Contains(n.Key) != true)
             .Select(n => (IDotNetObject)new FakeObject(
                     n.TypeOrdinal == Boss
                         ? "MegaCrit.Sts2.Core.Nodes.Screens.Map.NBossMapPoint"
